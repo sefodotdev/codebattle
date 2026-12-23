@@ -437,8 +437,18 @@ button.icon:hover { color: var(--bad); background: none; }
 }
 
 @media (max-width: 560px) {
-  .bar { gap: 8px; padding: 10px 12px; }
-  .net { width: 100%; margin-left: 0; }
+  .bar { gap: 8px; padding: 8px 10px; }
+  .bar .brand { font-size: 15px; }
+  .code-chip { padding: 4px 9px; }
+  .code-chip .label { display: none; }
+  .code-chip b { font-size: 14px; }
+  #copy-link, #leave { padding: 6px 10px; font-size: 13px; }
+  .net { width: 100%; margin-left: 0; font-size: 11px; }
   h1 { font-size: 28px; }
-  .lobby-body, .match-body { padding: 10px; }
+  .lobby-body, .match-body { padding: 10px; gap: 10px; }
+  .panel { padding: 10px; }
+  /* a phone has no room to waste: the editor gets most of the screen */
+  #code, .code-host { min-height: 46vh; }
+  .editor-head .bot-name { min-width: 90px; }
+  .editor-head select { max-width: 130px; }
 }
