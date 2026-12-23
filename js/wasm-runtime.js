@@ -137,7 +137,17 @@ export async function createWasmBot(bytes, options = {}) {
       encodeState(state, buffer);
       // memory can grow between ticks, so take a fresh view every time
       new Uint8Array(exports.memory.buffer, statePtr, OFFSETS.total).set(bytesView);
-      const actionPtr = exports.bot_tick(statePtr) || exports.arena_action();
+
+      // Clear last tick's action first. An imperative bot (bot_tick calls
+      // s->fire() and friends) only sets what it wants this tick, so anything
+      // left over would otherwise stick forever.
+      const bufferPtr = typeof exports.arena_action === 'function' ? exports.arena_action() : 0;
+      if (bufferPtr) new Float32Array(exports.memory.buffer, bufferPtr, 5).fill(0);
+
+      // A bot may return the action pointer (the old style) or nothing (the
+      // plain style, where the helpers above already filled the buffer).
+      const returned = exports.bot_tick(statePtr);
+      const actionPtr = returned || bufferPtr;
       if (!actionPtr) throw new WasmBotError('bot_tick returned no action pointer');
       actionBuffer.set(new Float32Array(exports.memory.buffer, actionPtr, 5));
       return [actionBuffer[0], actionBuffer[1], actionBuffer[2], actionBuffer[3], actionBuffer[4]];

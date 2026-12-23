@@ -57,6 +57,29 @@ def _action_list(result):
     )
 
 
+class FunctionBot:
+    """A bot written the plain way: `def tick(world):` at module level.
+
+    Nothing to subclass, nothing to instantiate. `tick` returns nothing; the
+    methods it calls on `world` are the action.
+    """
+
+    name = "Bot"
+
+    def __init__(self, tick_fn, setup_fn=None, name="Bot"):
+        self._tick = tick_fn
+        self._setup = setup_fn
+        self.name = name
+        self.rng = None
+
+    def setup(self, world):
+        if self._setup is not None:
+            self._setup(world)
+
+    def tick(self, world):
+        return self._tick(world)
+
+
 class Runner:
     """Holds every bot in a match. One instance per worker."""
 
@@ -108,16 +131,28 @@ class Runner:
         except Exception as exc:  # noqa: BLE001 - bot code can raise anything
             raise BotError(_describe(exc, "while loading"))
 
-        bot_class = None
-        for value in namespace.values():
-            if isinstance(value, type) and issubclass(value, _battle.Bot) and value is not _battle.Bot:
-                bot_class = value
-        if bot_class is None:
-            raise BotError("no class found that subclasses battle.Bot")
-        try:
-            instance = bot_class()
-        except Exception as exc:  # noqa: BLE001
-            raise BotError(_describe(exc, "in __init__"))
+        tick_fn = namespace.get("tick")
+        if callable(tick_fn):
+            # the plain form: one function, no class
+            setup_fn = namespace.get("setup")
+            instance = FunctionBot(
+                tick_fn,
+                setup_fn if callable(setup_fn) else None,
+                self.names.get(bot_id, "Bot %s" % bot_id),
+            )
+        else:
+            bot_class = None
+            for value in namespace.values():
+                if isinstance(value, type) and issubclass(value, _battle.Bot) and value is not _battle.Bot:
+                    bot_class = value
+            if bot_class is None:
+                raise BotError(
+                    "no tick(world) function found - a bot is one function, def tick(world):"
+                )
+            try:
+                instance = bot_class()
+            except Exception as exc:  # noqa: BLE001
+                raise BotError(_describe(exc, "in __init__"))
         instance.rng = rng
         if not getattr(instance, "name", None) or instance.name == _battle.Bot.name:
             instance.name = self.names.get(bot_id, "Bot %s" % bot_id)
@@ -176,6 +211,9 @@ class Runner:
             self._capture_output(bot_id, buffer)
             raise BotError(_describe(exc, "in tick"))
         self._capture_output(bot_id, buffer)
+        if result is None:
+            # the plain style: whatever the bot asked the world to do
+            result = world.action
         return _action_list(result)
 
     def tick_json(self, bot_id, state_json):

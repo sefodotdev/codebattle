@@ -7,17 +7,17 @@
 //   #include "bot.h"
 //
 //   extern "C" __attribute__((export_name("bot_tick")))
-//   const float* bot_tick(const ArenaState* s) {
-//       const ArenaTank& me = s->self();
+//   void bot_tick(ArenaState* s) {
 //       const ArenaTank* enemy = s->nearest_enemy();
-//       if (!enemy) return act(0, 0, 0, false, false);
-//       float turn = arena_turn(me.heading, arena_angle(me, *enemy));
-//       bool fire = arena_dist(me, *enemy) < 320.0f;
-//       return act(cosf(me.heading), sinf(me.heading), turn, fire, false);
+//       if (!enemy) return;
+//       s->turn_toward(*enemy);            // aim
+//       s->move_toward(*enemy);            // drive
+//       if (arena_dist(s->self(), *enemy) < 320.0f) s->fire();
 //   }
 //
-// The engine fills a static ArenaState and calls bot_tick() once per tick
-// (30 times a second). Nothing else is required.
+// The engine fills a static ArenaState, clears the action, and calls
+// bot_tick() once per tick (30 times a second). Call what you want and return
+// nothing. The older style, returning act(...) from bot_tick, still works.
 
 #pragma once
 
@@ -60,6 +60,11 @@ struct ArenaBullet {
 // Forward declarations for the helpers used inside ArenaState.
 inline float arena_dist(const ArenaTank& a, const ArenaTank& b);
 inline float arena_angle(const ArenaTank& a, const ArenaTank& b);
+inline float arena_turn(float heading, float target);
+
+// The action you are building this tick. The arena clears it before every
+// bot_tick() call, so setting a flag here means "this tick", not "from now on".
+static float arena_action_storage[5] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
 
 // The layout is fixed and 4-byte aligned, so JavaScript can write it directly.
 struct ArenaState {
@@ -106,6 +111,52 @@ struct ArenaState {
         float room_y = zone_hh - fabsf(self().y);
         return room_x < room_y ? room_x : room_y;
     }
+
+    // ---- what you do about it -------------------------------------------
+    // Call these inside bot_tick() and return nothing. Each one sets part of
+    // this tick's action; the arena reads it when your function returns.
+
+    void move(float x, float y) {
+        arena_action_storage[0] = x < -1.0f ? -1.0f : (x > 1.0f ? 1.0f : x);
+        arena_action_storage[1] = y < -1.0f ? -1.0f : (y > 1.0f ? 1.0f : y);
+    }
+
+    void move_toward(float x, float y, float speed = 1.0f) {
+        float dx = x - self().x;
+        float dy = y - self().y;
+        float length = sqrtf(dx * dx + dy * dy);
+        if (length < 1e-6f) { move(0.0f, 0.0f); return; }
+        move(dx / length * speed, dy / length * speed);
+    }
+
+    void move_toward(const ArenaTank& target, float speed = 1.0f) {
+        move_toward(target.x, target.y, speed);
+    }
+
+    void move_away_from(const ArenaTank& target, float speed = 1.0f) {
+        move_toward(2.0f * self().x - target.x, 2.0f * self().y - target.y, speed);
+    }
+
+    void strafe(float direction = 1.0f, float speed = 1.0f) {
+        float angle = self().heading + 1.57079633f * (direction >= 0.0f ? 1.0f : -1.0f);
+        move(cosf(angle) * speed, sinf(angle) * speed);
+    }
+
+    void stop() { move(0.0f, 0.0f); }
+
+    void turn_toward(const ArenaTank& target) {
+        arena_action_storage[2] = arena_turn(self().heading, arena_angle(self(), target));
+    }
+
+    void turn_toward(float angle) {
+        arena_action_storage[2] = arena_turn(self().heading, angle);
+    }
+
+    void aim(float angle) { turn_toward(angle); }
+
+    void fire(bool on = true) { arena_action_storage[3] = on ? 1.0f : 0.0f; }
+
+    void shield(bool on = true) { arena_action_storage[4] = on ? 1.0f : 0.0f; }
 };
 
 // ---------------------------------------------------------------- helpers
@@ -177,7 +228,6 @@ __attribute__((export_name("arena_action"))) float* arena_action_ptr();
 }
 
 static ArenaState arena_state_storage;
-static float arena_action_storage[5] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
 
 extern "C" {
 

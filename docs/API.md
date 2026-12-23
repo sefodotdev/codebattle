@@ -1,19 +1,53 @@
 # Bot API
 
-A bot is a Python class that subclasses `battle.Bot` and implements `tick(self, world)`. The arena
-calls it 30 times a second and expects one `Action` back.
+A bot is one function. The arena calls it 30 times a second; it calls what it wants on `world` and
+returns nothing.
+
+```python
+def tick(world):
+    enemy = world.nearest_enemy()
+    if enemy is None:
+        return
+    world.turn_toward(enemy)     # aim
+    world.move_toward(enemy)     # drive
+    world.fire()                 # shoot
+```
+
+That is the whole file: no imports, no class, nothing to delete. `setup(world)` is optional and runs
+once before the match. A new bot opens with the comment block listing everything below, in the
+editor, so you never have to leave the page to look something up.
+
+### Doing things
+
+Every one of these sets part of this tick's action. Call as many as you like, in any order.
+
+| call | what it does |
+| --- | --- |
+| `world.turn_toward(enemy)` | point the turret at a tank, an `(x, y)` point, or an angle in radians |
+| `world.aim(angle)` | point the turret at an absolute angle, radians |
+| `world.move(x, y)` | drive in a direction, world space, -1..1 |
+| `world.move_toward(enemy)` | drive at a tank or a point |
+| `world.move_away_from(enemy)` | back away from it |
+| `world.strafe(1)` | slide sideways relative to your turret; `-1` the other way |
+| `world.stop()` | stop driving this tick |
+| `world.fire()` | shoot this tick: 8 energy, 0.32 s cooldown |
+| `world.shield()` | raise the shield this tick: halves damage, drains energy |
+
+Memory between ticks is a variable at the top of the file (`strafe_direction = 1`), cleared by
+`setup()` if you want it fresh each match.
+
+### The older object style
+
+Still supported, and everything below still applies: a class subclassing `battle.Bot` whose
+`tick(self, world)` returns an `Action`.
 
 ```python
 from battle import Bot, Action
 
 class MyBot(Bot):
-    name = "My Bot"          # shown on the scoreboard and in the arena
-
-    def setup(self, world):   # optional, once per match
-        self.target_id = None
-
+    name = "My Bot"
     def tick(self, world):
-        return Action()
+        return Action(fire=True)
 ```
 
 Rules of thumb:

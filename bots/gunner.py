@@ -1,78 +1,74 @@
 """Gunner - keeps its distance, strafes, and dodges bullets.
 
 Level: intermediate. Three ideas on top of Rookie:
+
   1. hold a range instead of charging (too close is a knife fight, too far misses)
   2. sidestep incoming bullets instead of eating them
   3. do not shoot through walls
 
-This is the level most people land on in an afternoon. It beats Rookie.
+A variable at the top of the file survives between ticks, so the bot can
+remember which way it was circling. That is the whole trick to a bot that has
+memory: module level, not inside tick().
 """
 
 import math
 
-from battle import Bot, Action
-
 PREFERRED_RANGE = 230.0
 
+# Remembered between ticks: which way we are circling.
+strafe_direction = 1
 
-class Gunner(Bot):
-    name = "Gunner"
 
-    def setup(self, world):
-        # Any per-match state goes here. `self` survives between ticks.
-        self.strafe_direction = 1
+def tick(world):
+    global strafe_direction
 
-    def tick(self, world):
-        enemy = world.nearest_enemy()
-        if enemy is None:
-            return Action()
+    enemy = world.nearest_enemy()
+    if enemy is None:
+        world.stop()
+        return
 
-        me = world.me
-        distance = enemy.distance_to(me)
-        turn = self.aim(world, enemy)
+    me = world.me
+    distance = enemy.distance_to(me)
 
-        # --- movement -----------------------------------------------------
-        # Drive straight at the enemy if far away, back off if too close,
-        # and circle around it at the range we like.
-        toward = self.drive_towards(world, enemy.x, enemy.y, 1.0)
-        away = self.drive_away(world, enemy.x, enemy.y, 1.0)
-        side = self.strafe(world, self.strafe_direction, 1.0)
+    # Your turret is your aim, not your steering: you can drive one way and
+    # shoot another. Always aim first.
+    world.turn_toward(enemy)
 
-        if distance > PREFERRED_RANGE + 60:
-            move_x, move_y = toward
-        elif distance < PREFERRED_RANGE - 60:
-            move_x, move_y = away
+    # --- movement ---------------------------------------------------------
+    # Drive straight at it if far away, back off if too close, and circle
+    # around it at the range we like.
+    if distance > PREFERRED_RANGE + 60:
+        world.move_toward(enemy)
+    elif distance < PREFERRED_RANGE - 60:
+        world.move_away_from(enemy)
+    else:
+        world.strafe(strafe_direction)
+
+    # --- dodging ----------------------------------------------------------
+    # If a bullet is about to arrive, break sideways, to whichever side takes
+    # us further from its path. We keep that direction next tick so the bot
+    # does not dither left-right-left.
+    incoming = world.incoming_bullets(within=0.9)
+    if incoming:
+        bullet = incoming[0]
+        left = _offset(me, 1)
+        right = _offset(me, -1)
+        if _distance_from_line(bullet, *right) > _distance_from_line(bullet, *left):
+            strafe_direction = -1
         else:
-            move_x, move_y = side
+            strafe_direction = 1
+        world.strafe(strafe_direction)
 
-        # --- dodging ------------------------------------------------------
-        # If a bullet is about to arrive, break sideways. Your turret is
-        # independent of your tracks, so you can still shoot while dodging.
-        incoming = world.incoming_bullets(within=0.9)
-        dodging = False
-        if incoming:
-            dodging = True
-            bullet = incoming[0]
-            # step to whichever side takes us further from the bullet's path
-            left = self.strafe(world, 1, 1.0)
-            right = self.strafe(world, -1, 1.0)
-            here = (me.x, me.y)
-            left_bad = _distance_from_line(bullet, here[0] + left[0] * 40, here[1] + left[1] * 40)
-            right_bad = _distance_from_line(bullet, here[0] + right[0] * 40, here[1] + right[1] * 40)
-            if right_bad > left_bad:
-                move_x, move_y = right
-                self.strafe_direction = -1
-            else:
-                move_x, move_y = left
-                self.strafe_direction = 1
+    # --- shooting ---------------------------------------------------------
+    aimed = abs(me.aim_error(enemy)) < 0.13
+    if aimed and distance < 420 and world.clear_shot(enemy):
+        world.fire()
 
-        # --- shooting -----------------------------------------------------
-        aimed = abs(me.aim_error(enemy)) < 0.13
-        in_range = distance < 420
-        clear = world.clear_shot(enemy)
-        fire = aimed and in_range and clear
 
-        return Action(move_x=move_x, move_y=move_y, turn=turn, fire=fire)
+def _offset(tank, direction):
+    """A point 40 units to the side of the tank's heading."""
+    angle = tank.heading + (math.pi / 2.0) * direction
+    return (tank.x + math.cos(angle) * 40, tank.y + math.sin(angle) * 40)
 
 
 def _distance_from_line(bullet, x, y):
@@ -81,7 +77,4 @@ def _distance_from_line(bullet, x, y):
     if length < 1e-6:
         return 0.0
     ux, uy = bullet.vx / length, bullet.vy / length
-    # perpendicular distance from the point to the line through the bullet
-    px = x - bullet.x
-    py = y - bullet.y
-    return abs(px * uy - py * ux)
+    return abs((x - bullet.x) * uy - (y - bullet.y) * ux)

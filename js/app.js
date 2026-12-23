@@ -12,6 +12,8 @@ import { Arena } from './render.js';
 import { MatchRunner, bytesToBase64 } from './match-runner.js';
 import { RemoteLobby, LocalLobby } from './lobby-client.js';
 import { startBlocker, normalizeCode, MAX_COMBATANTS } from '../shared/lobby.js';
+import { TEMPLATES, templateFor, isTemplate } from '../shared/templates.js';
+import { CodeEditor } from './editor.js';
 
 const REPO_URL = 'https://github.com/sefodotdev/codebattle';
 const SESSION_KEY = 'codebattle.sessions.v2';
@@ -30,8 +32,21 @@ const escapeHtml = (text) => String(text).replace(/[&<>"']/g, (c) => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
 }[c]));
 
+function getCode() {
+  return app.editor ? app.editor.value : $('code').value;
+}
+
+function setCode(text, opts = {}) {
+  if (app.editor) app.editor.setValue(text, opts);
+  else {
+    $('code').value = text;
+    if (opts.focus) $('code').focus();
+  }
+}
+
 const app = {
   screen: 'home',
+  editor: null,
   session: null,
   snapshot: null,
   runner: new MatchRunner(),
@@ -182,6 +197,16 @@ function attach(session, { pushHash = true } = {}) {
   }
 
   showScreen('lobby');
+  if (app.editor && !app.editor.settled) {
+    app.editor.mount().then(() => {
+      // a brand new bot opens with the cursor in the body
+      const me = session.me();
+      if (me && app.editor && app.editor.ready && !getCode()) {
+        setCode(templateFor(me.lang), { cursor: 'body' });
+      }
+      renderLobby();
+    });
+  }
   $('lobby-code').textContent = session.code;
   netStatus(session.local ? 'practice (no server)' : 'connected', session.local ? '' : 'ok');
   renderLobby();
@@ -288,17 +313,16 @@ function renderLobby() {
 
 function syncEditor(me) {
   if (!me) return;
-  const code = $('code');
-  if (!app.dirty && document.activeElement !== code && code.value !== me.source) {
-    code.value = me.source;
-  }
-  if (app.dirty && code.value === me.source) app.dirty = false;
+  const focused = app.editor ? app.editor.isFocused() : document.activeElement === $('code');
+  if (!app.dirty && !focused && getCode() !== me.source) setCode(me.source);
+  if (app.dirty && getCode() === me.source) app.dirty = false;
 
   const name = $('bot-name');
   if (document.activeElement !== name && name.value !== me.name) name.value = me.name;
 
   const lang = $('lang');
   if (document.activeElement !== lang && lang.value !== me.lang) lang.value = me.lang;
+  if (app.editor && me.lang !== app.editor.lang) app.editor.setLanguage(me.lang);
 
   $('compile').classList.toggle('hidden', me.lang !== 'cpp');
 
@@ -338,7 +362,7 @@ async function createGame() {
   rememberName(name);
   setBusy($('create'), true);
   try {
-    const session = await RemoteLobby.create({ name, lang: 'python', source: '' });
+    const session = await RemoteLobby.create({ name, lang: 'python', source: TEMPLATES.python });
     saveSession(session.session(), name);
     attach(session);
   } catch (error) {
@@ -356,7 +380,7 @@ async function joinGame(code) {
   homeError('');
   setBusy($('join-form').querySelector('button'), true);
   try {
-    const session = await RemoteLobby.join({ code: clean, name });
+    const session = await RemoteLobby.join({ code: clean, name, lang: 'python', source: TEMPLATES.python });
     saveSession(session.session(), name);
     attach(session);
   } catch (error) {
@@ -372,8 +396,7 @@ async function startPractice() {
   homeError('');
   setBusy($('practice'), true);
   try {
-    const sample = await sampleBot(SAMPLES[0]);
-    const session = await LocalLobby.create({ name, lang: 'python', source: sample.source });
+    const session = await LocalLobby.create({ name, lang: 'python', source: TEMPLATES.python });
     attach(session);
     for (const id of ['gunner', 'phantom', 'sniper']) {
       const bot = SAMPLES.find((s) => s.id === id);
@@ -673,6 +696,18 @@ function showResult(result, winner) {
 }
 
 // --------------------------------------------------------------- the test
+function onCodeChange(text) {
+  app.dirty = true;
+  const me = app.session && app.session.me();
+  if (!me) return;
+  const patch = { source: text };
+  if (me.lang === 'cpp' && me.wasm) {
+    // editing C++ invalidates the compiled module
+    patch.wasm = '';
+  }
+  app.session.save(patch);
+}
+
 async function testBot() {
   const me = app.session && app.session.me();
   if (!me || !me.source.trim()) return setEditorStatus('write some code first', 'bad');
@@ -731,9 +766,9 @@ function fillSelects() {
   $('bot-pick').innerHTML = SAMPLES
     .map((s) => `<option value="${s.id}">${s.name} — ${s.blurb}</option>`)
     .join('');
-  $('sample').innerHTML = '<option value="">load a sample…</option>' + SAMPLES
-    .map((s) => `<option value="${s.id}">${s.name} (${s.lang})</option>`)
-    .join('');
+  $('sample').innerHTML = '<option value="">load a sample…</option>'
+    + '<option value="template">start over (blank template)</option>'
+    + SAMPLES.map((s) => `<option value="${s.id}">${s.name} (${s.lang})</option>`).join('');
 }
 
 function wire() {
@@ -760,17 +795,7 @@ function wire() {
   $('compile').addEventListener('click', compileMine);
 
   const code = $('code');
-  code.addEventListener('input', () => {
-    app.dirty = true;
-    const me = app.session && app.session.me();
-    if (!me) return;
-    const patch = { source: code.value };
-    if (me.lang === 'cpp' && me.wasm) {
-      // editing C++ invalidates the compiled module
-      patch.wasm = '';
-    }
-    app.session.save(patch);
-  });
+  code.addEventListener('input', () => onCodeChange(code.value));
   code.addEventListener('keydown', (event) => {
     if (event.key !== 'Tab') return;
     event.preventDefault();
@@ -778,6 +803,12 @@ function wire() {
     code.value = `${value.slice(0, start)}    ${value.slice(end)}`;
     code.selectionStart = code.selectionEnd = start + 4;
     code.dispatchEvent(new Event('input'));
+  });
+
+  app.editor = new CodeEditor({
+    host: $('code-host'),
+    fallback: code,
+    onChange: onCodeChange,
   });
 
   $('bot-name').addEventListener('input', () => {
@@ -792,26 +823,50 @@ function wire() {
     const me = app.session && app.session.me();
     if (!me) return;
     const lang = $('lang').value;
-    const patch = { lang };
-    if (lang === 'cpp') patch.wasm = '';
-    if (app.session.local) await app.session.act('save', { ...patch, source: me.source });
+    if (app.editor) app.editor.setLanguage(lang);
+    const current = getCode();
+    const patch = { lang, wasm: '' };
+
+    if (isTemplate(current)) {
+      // untouched scaffolding: give them the other language's version
+      patch.source = templateFor(lang);
+      setCode(patch.source, { cursor: 'body', focus: true });
+      app.dirty = false;
+      setEditorStatus(lang === 'cpp'
+        ? 'C++ template loaded. Press Compile when you are done; it builds to wasm in this browser.'
+        : 'Python template loaded. It runs in the page, no build step.', '');
+    } else {
+      patch.source = current;
+      setEditorStatus(`kept your code and switched to ${lang === 'cpp' ? 'C++' : 'Python'}. `
+        + 'Load a sample if you want to start over in the other language.', '');
+    }
+
+    if (app.session.local) await app.session.act('save', patch);
     else {
-      app.session.save({ ...patch, source: $('code').value });
+      app.session.save(patch);
       await app.session.flush();
     }
-    setEditorStatus(lang === 'cpp'
-      ? 'C++ compiles to wasm in your browser. Press Compile when you are done.'
-      : 'python runs in the page, no build step.', '');
     renderLobby();
   });
 
   $('sample').addEventListener('change', async (event) => {
-    const sample = SAMPLES.find((s) => s.id === event.target.value);
+    const choice = event.target.value;
     event.target.value = '';
+    if (choice === 'template') {
+      const lang = $('lang').value === 'cpp' ? 'cpp' : 'python';
+      const source = templateFor(lang);
+      setCode(source, { cursor: 'body', focus: true });
+      app.dirty = false;
+      if (app.session) await app.session.act('save', { source, lang, wasm: '' });
+      setEditorStatus('blank template loaded. The comment block at the top lists everything you can call.', 'ok');
+      renderLobby();
+      return;
+    }
+    const sample = SAMPLES.find((s) => s.id === choice);
     if (!sample) return;
     try {
       const bot = await sampleBot(sample);
-      $('code').value = bot.source;
+      setCode(bot.source);
       app.dirty = false;
       if (app.session) {
         await app.session.act('save', { source: bot.source, lang: bot.lang, wasm: bot.wasm });

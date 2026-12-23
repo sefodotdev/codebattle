@@ -299,6 +299,17 @@ button.icon:hover { color: var(--bad); background: none; }
 .editor-head .bot-name { flex: 1; min-width: 140px; font-weight: 600; }
 .editor-head select { max-width: 170px; }
 
+.code-host {
+  flex: 1;
+  min-height: 320px;
+  border-radius: 10px;
+  background: #080c11;
+  overflow: hidden;
+  border: 1px solid transparent;
+}
+.code-host .cm-editor { height: 100%; }
+.code-host .cm-scroller { overflow: auto; }
+
 #code {
   flex: 1;
   min-height: 320px;
@@ -410,7 +421,18 @@ button.icon:hover { color: var(--bad); background: none; }
   .lobby-body, .match-body { grid-template-columns: minmax(0, 1fr); }
   .roster-panel { order: 2; }
   .editor-panel { order: 1; }
-  #code { min-height: 260px; }
+  .code-host {
+  flex: 1;
+  min-height: 320px;
+  border-radius: 10px;
+  background: #080c11;
+  overflow: hidden;
+  border: 1px solid transparent;
+}
+.code-host .cm-editor { height: 100%; }
+.code-host .cm-scroller { overflow: auto; }
+
+#code { min-height: 260px; }
   .feed { max-height: 200px; }
 }
 

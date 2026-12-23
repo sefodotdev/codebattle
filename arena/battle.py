@@ -1,25 +1,22 @@
 """The bot API. Everything a Python bot is allowed to touch lives here.
 
-Read this file top to bottom once and you know the whole game. The short
-version:
+A bot is one function. Read this file top to bottom once and you know the whole
+game. The short version:
 
-    from battle import Bot, Action
+    def tick(world):
+        enemy = world.nearest_enemy()
+        if enemy is None:
+            return
+        world.turn_toward(enemy)     # aim
+        world.move_toward(enemy)     # drive
+        world.fire()                 # shoot
 
-    class MyBot(Bot):
-        name = "My Bot"
+`tick` runs 30 times a second. Call what you want and return nothing: the
+methods on `world` fill in this tick's action, and the arena reads it when your
+function returns. `setup(world)` is optional and runs once before the match.
 
-        def tick(self, world):
-            enemy = world.nearest_enemy()
-            if enemy is None:
-                return Action()
-            return Action(
-                move_x=0.0, move_y=0.0,          # -1..1, direction to drive
-                turn=self.aim(world, enemy),     # -1..1, rotate the turret
-                fire=enemy.distance_to(world.me) < 300,
-            )
-
-`tick` runs once per frame (30 times a second) and returns one Action. Nothing
-else is required. `setup(world)` is optional and runs once before the match.
+The older object style still works (a class subclassing `Bot` whose
+`tick(self, world)` returns an `Action`); everything below is shared by both.
 """
 
 import math
@@ -75,6 +72,14 @@ def unit(x, y):
     if length < 1e-9:
         return (0.0, 0.0)
     return (x / length, y / length)
+
+
+def point_of(target):
+    """Accept a tank, a point object, or an (x, y) pair, and return (x, y)."""
+    if hasattr(target, "x") and hasattr(target, "y"):
+        return (float(target.x), float(target.y))
+    x, y = target
+    return (float(x), float(y))
 
 
 # ------------------------------------------------------------------ action
@@ -230,6 +235,10 @@ class World:
             raise ValueError("the world does not contain this bot's tank")
         self.enemies = [t for t in self.tanks if t.id != me_id and t.alive]
 
+        # What you have asked for this tick. Call the methods below and the
+        # arena does it; you never build an Action by hand.
+        self.action = Action()
+
     # -- convenience -------------------------------------------------------
     def nearest_enemy(self, alive_only=True):
         """The closest other tank, or None if nobody is left."""
@@ -288,6 +297,59 @@ class World:
         if target is None:
             return False
         return not self.wall_between(self.me, target)
+
+    # -- what you do about it ---------------------------------------------
+    # Every one of these sets part of this tick's action. Call as many as you
+    # like, in any order, and return nothing: the arena reads what you set.
+
+    def move(self, x=0.0, y=0.0):
+        """Drive in this direction. World space, -1..1; the pair is normalised."""
+        self.action.move_x = clamp(x, -1.0, 1.0)
+        self.action.move_y = clamp(y, -1.0, 1.0)
+        return self.action
+
+    def move_toward(self, target, speed=1.0):
+        """Drive at a tank, a (x, y) pair, or anything with .x and .y."""
+        tx, ty = point_of(target)
+        ux, uy = unit(tx - self.me.x, ty - self.me.y)
+        return self.move(ux * speed, uy * speed)
+
+    def move_away_from(self, target, speed=1.0):
+        """Back away from a tank or a point."""
+        tx, ty = point_of(target)
+        ux, uy = unit(self.me.x - tx, self.me.y - ty)
+        return self.move(ux * speed, uy * speed)
+
+    def strafe(self, direction=1, speed=1.0):
+        """Slide sideways relative to where your turret points. 1 or -1."""
+        angle = self.me.heading + (math.pi / 2.0) * (1 if direction >= 0 else -1)
+        return self.move(math.cos(angle) * speed, math.sin(angle) * speed)
+
+    def stop(self):
+        """Stop driving this tick. Your turret keeps its heading."""
+        return self.move(0.0, 0.0)
+
+    def turn_toward(self, target):
+        """Point the turret at a tank, a point, or an angle in radians."""
+        if isinstance(target, (int, float)):
+            return self.aim(target)
+        tx, ty = point_of(target)
+        return self.aim(angle_between(self.me.x, self.me.y, tx, ty))
+
+    def aim(self, angle):
+        """Point the turret at an absolute angle in radians (0 is +x)."""
+        self.action.turn = turn_for(self.me.heading, angle)
+        return self.action
+
+    def fire(self, on=True):
+        """Shoot this tick, if the cooldown and the energy allow it."""
+        self.action.fire = bool(on)
+        return self.action
+
+    def shield(self, on=True):
+        """Raise the shield this tick: halves damage, drains energy."""
+        self.action.shield = bool(on)
+        return self.action
 
     def __repr__(self):
         return "World(tick=%d, time=%.1fs, enemies=%d, bullets=%d)" % (

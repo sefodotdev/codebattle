@@ -112,11 +112,11 @@ class RunnerTest(unittest.TestCase):
             runner.add_bot(1, "Broken", "def nope(:\n    pass\n")
         self.assertIn("SyntaxError", str(caught.exception))
 
-    def test_a_missing_bot_class_is_reported(self):
+    def test_a_bot_with_no_tick_is_reported(self):
         runner = Runner()
         with self.assertRaises(BotError) as caught:
             runner.add_bot(1, "Empty", "x = 1\n")
-        self.assertIn("subclasses", str(caught.exception))
+        self.assertIn("def tick(world)", str(caught.exception))
 
     def test_a_crash_points_at_the_line(self):
         source = (
@@ -167,6 +167,90 @@ class RunnerTest(unittest.TestCase):
         runner.reset(seed=99)
         second = [runner.tick(1, make_state())[0] for _ in range(5)]
         self.assertEqual(first, second)
+
+
+class PlainFunctionBotTest(unittest.TestCase):
+    """A bot is one function now: def tick(world), no class, no imports."""
+
+    def test_a_function_bot_runs_and_its_calls_become_the_action(self):
+        source = (
+            "def tick(world):\n"
+            "    enemy = world.nearest_enemy()\n"
+            "    if enemy is None:\n"
+            "        return\n"
+            "    world.turn_toward(enemy)\n"
+            "    world.move_toward(enemy)\n"
+            "    world.fire()\n"
+        )
+        runner = Runner()
+        runner.add_bot(1, "One", source)
+        runner.reset(1)
+        action = runner.tick(1, make_state(5))
+        self.assertEqual(len(action), 5)
+        self.assertEqual(action[3], 1.0, "fire() should pull the trigger")
+        self.assertNotEqual(action[2], 0.0, "turn_toward() should turn the turret")
+        self.assertGreater(math.hypot(action[0], action[1]), 0.9, "move_toward() should drive")
+
+    def test_the_world_methods_fill_in_one_action(self):
+        world = battle.World(make_state(0))
+        world.move(1.0, 0.0)
+        world.aim(1.5)
+        world.fire()
+        world.shield()
+        self.assertEqual(world.action.move_x, 1.0)
+        self.assertAlmostEqual(world.action.turn, 1.0)
+        self.assertTrue(world.action.fire)
+        self.assertTrue(world.action.shield)
+        world.stop()
+        self.assertEqual((world.action.move_x, world.action.move_y), (0.0, 0.0))
+
+    def test_strafe_and_away_use_the_turret_heading(self):
+        world = battle.World(make_state(0))
+        world.strafe(1)
+        self.assertAlmostEqual(world.action.move_x, 0.0, places=6)
+        self.assertAlmostEqual(world.action.move_y, 1.0, places=6)
+        world.move_away_from((100.0, 0.0))
+        self.assertLess(world.action.move_x, -0.9)
+
+    def test_setup_runs_once_before_the_match(self):
+        source = (
+            "calls = []\n"
+            "def setup(world):\n"
+            "    calls.append('setup')\n"
+            "def tick(world):\n"
+            "    world.stop()\n"
+        )
+        runner = Runner()
+        runner.add_bot(1, "Setup", source)
+        runner.reset(3)
+        runner.start_bot(1, make_state(0))
+        runner.tick(1, make_state(0))
+
+    def test_returning_an_action_still_works(self):
+        source = (
+            "from battle import Action\n"
+            "def tick(world):\n"
+            "    return Action(move_x=0.5, fire=True)\n"
+        )
+        runner = Runner()
+        runner.add_bot(1, "Old", source)
+        runner.reset(1)
+        action = runner.tick(1, make_state(0))
+        self.assertEqual(action[0], 0.5)
+        self.assertEqual(action[3], 1.0)
+
+    def test_the_class_style_still_works(self):
+        source = (
+            "from battle import Bot, Action\n"
+            "class Old(Bot):\n"
+            "    def tick(self, world):\n"
+            "        return Action(move_y=0.25)\n"
+        )
+        runner = Runner()
+        runner.add_bot(1, "Classy", source)
+        runner.reset(1)
+        action = runner.tick(1, make_state(0))
+        self.assertEqual(action[1], 0.25)
 
 
 class SampleBotsTest(unittest.TestCase):

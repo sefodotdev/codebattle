@@ -88,25 +88,20 @@ player who is gone for ten minutes is dropped from the lobby.
 ## Your first bot
 
 ```python
-from battle import Bot, Action
-
-class MyBot(Bot):
-    name = "My Bot"
-
-    def tick(self, world):
-        enemy = world.nearest_enemy()
-        if enemy is None:
-            return Action()
-        return Action(
-            move_x=1.0,                     # drive forward
-            move_y=0.0,
-            turn=self.aim(world, enemy),    # swing the turret onto the enemy
-            fire=enemy.distance_to(world.me) < 300,
-        )
+def tick(world):
+    enemy = world.nearest_enemy()
+    if enemy is None:
+        return
+    world.turn_toward(enemy)      # aim
+    world.move_toward(enemy)      # drive
+    if enemy.distance_to(world.me) < 300:
+        world.fire()              # shoot when it is close
 ```
 
-Paste it into your editor in the lobby and press **Test**. `tick` gets a `world` and returns one
-`Action`; nothing else is required.
+That is the whole file: one function, no imports, no class. A new bot opens with this skeleton and a
+comment block above it listing every helper you can call, so you never leave the editor to look
+something up. Change the body, press **Test**, then ready up. C++ works the same way: one
+`bot_tick(ArenaState* s)` and the same calls on the state.
 
 The sample bots are the rest of the documentation, and they ship in the game:
 
