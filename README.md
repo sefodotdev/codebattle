@@ -176,6 +176,11 @@ compiled C++ bot, ready up and start, then runs the match twice from the roster 
 and asserts the two runs are identical. That is the promise the whole design rests on, checked
 rather than assumed.
 
+## Where it could go next
+
+[`ROADMAP.md`](ROADMAP.md) lists what would make the game better later, split into what is worth doing
+now, next, and someday, with a size tag on each so it is clear what is an evening and what is a project.
+
 ## Project layout
 
 ```
