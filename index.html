@@ -4,124 +4,129 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Code Battle - write a bot, watch it fight</title>
-<meta name="description" content="A browser arena where Python bots fight on their own. Write the code, press run, and the last tank standing wins.">
+<meta name="description" content="Start a game, invite friends, each of you writes a bot in Python or C++, then every bot fights at once. Last tank standing wins.">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%230d1117'/><circle cx='16' cy='16' r='7' fill='%235eead4'/><rect x='15' y='4' width='2' height='9' rx='1' fill='%23e6edf3'/></svg>">
 <link rel="stylesheet" href="assets/style.css">
 </head>
 <body>
-<header class="site">
-  <div class="wrap head-inner">
-    <div class="brand">
-      <span class="logo" aria-hidden="true"></span>
-      <h1>Code Battle</h1>
-    </div>
-    <p class="tag">Write a Python bot. It aims and dodges for itself. Last tank standing wins.</p>
-    <nav class="head-nav">
-      <a href="#how">How it works</a>
-      <a id="docs-link" href="#how">Bot API</a>
-      <a id="repo-link" href="#" rel="noopener">Source</a>
-    </nav>
-  </div>
-</header>
 
-<main class="wrap layout">
-  <section class="panel arena-panel">
+<!-- ------------------------------------------------------------------ home -->
+<section id="screen-home" class="screen home">
+  <div class="home-card">
+    <div class="logo-big" aria-hidden="true"></div>
+    <h1>Code Battle</h1>
+    <p class="tagline">Write the bot. It aims and dodges for itself. Last tank standing wins.</p>
+
+    <label class="field">
+      <span>Your name</span>
+      <input id="home-name" maxlength="18" placeholder="Your name" autocomplete="nickname" spellcheck="false">
+    </label>
+
+    <button id="create" class="primary xl">Create a game</button>
+
+    <div class="or"><span>or join with a code</span></div>
+
+    <form id="join-form" class="join-row">
+      <input id="join-code" class="code-input" maxlength="8" placeholder="CODE" autocomplete="off" spellcheck="false" aria-label="Game code">
+      <button type="submit">Join</button>
+    </form>
+
+    <button id="practice" class="link">Practice against the sample bots</button>
+    <p id="home-error" class="bad" role="alert"></p>
+  </div>
+  <p class="home-note">
+    Bots are <b>Python</b> or <b>C++</b>.
+    <a href="docs/API.md">Bot API</a>
+    <span class="dot">·</span>
+    <a href="docs/CPP.md">C++ notes</a>
+    <span class="dot">·</span>
+    <a id="repo-link" href="https://github.com/sefodotdev/codebattle" rel="noopener">Source</a>
+  </p>
+</section>
+
+<!-- ----------------------------------------------------------------- lobby -->
+<section id="screen-lobby" class="screen lobby">
+  <header class="bar">
+    <a class="brand" href="#/"><span class="logo" aria-hidden="true"></span>Code Battle</a>
+    <div class="code-chip" title="Share this code">
+      <span class="label">code</span>
+      <b id="lobby-code">-----</b>
+    </div>
+    <button id="copy-link" class="ghost">Copy invite link</button>
+    <span id="net-status" class="net"></span>
+    <button id="leave" class="ghost danger">Leave</button>
+  </header>
+
+  <div class="lobby-body">
+    <aside class="panel roster-panel">
+      <div class="panel-head">
+        <h2>In the game</h2>
+        <span id="roster-count" class="muted"></span>
+      </div>
+      <ul id="roster" class="roster"></ul>
+
+      <div id="leader-panel" class="leader-panel">
+        <div class="panel-head"><h3>Leader controls</h3></div>
+        <label class="field tight">
+          <span>map</span>
+          <select id="map-select"></select>
+        </label>
+        <div class="practice-add">
+          <select id="bot-pick" aria-label="Practice bot to add"></select>
+          <button id="add-bot">+ Add</button>
+        </div>
+        <button id="start" class="primary wide">Start match</button>
+        <p id="start-hint" class="hint"></p>
+      </div>
+      <p id="lobby-hint" class="hint"></p>
+    </aside>
+
+    <section class="panel editor-panel">
+      <div class="editor-head">
+        <input id="bot-name" class="bot-name" maxlength="18" placeholder="Bot name" aria-label="Bot name" spellcheck="false">
+        <select id="lang" aria-label="Language">
+          <option value="python">python</option>
+          <option value="cpp">c++</option>
+        </select>
+        <select id="sample" aria-label="Load a sample bot">
+          <option value="">load a sample…</option>
+        </select>
+        <button id="test" title="Run a quick practice match with this bot">Test</button>
+        <button id="compile" class="hidden">Compile</button>
+      </div>
+      <textarea id="code" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Your bot's code"></textarea>
+      <div class="editor-foot">
+        <span id="editor-status" class="editor-status"></span>
+        <button id="ready" class="primary">I'm ready</button>
+      </div>
+    </section>
+  </div>
+</section>
+
+<!-- ------------------------------------------------------------------ match -->
+<section id="screen-match" class="screen match">
+  <header class="bar">
+    <a class="brand" href="#/"><span class="logo" aria-hidden="true"></span>Code Battle</a>
+    <div class="code-chip"><span class="label">code</span><b id="match-code">-----</b></div>
+    <div id="match-status" class="match-status">simulating…</div>
+    <label class="speed">speed
+      <select id="speed">
+        <option value="1">1x</option>
+        <option value="2">2x</option>
+        <option value="4">4x</option>
+      </select>
+    </label>
+  </header>
+
+  <div class="match-body">
     <div class="arena-shell">
       <canvas id="arena" width="1040" height="740" aria-label="The arena"></canvas>
       <div id="overlay" class="overlay hidden"></div>
     </div>
-
-    <div class="controls">
-      <button id="run" class="primary">Run match</button>
-      <button id="series" title="Run 10 matches headless and count the wins">Run 10</button>
-      <label>seed <input id="seed" type="number" value="1" min="1" step="1"></label>
-      <label>map <select id="map"></select></label>
-      <label>speed
-        <select id="speed">
-          <option value="1">1x</option>
-          <option value="2">2x</option>
-          <option value="4">4x</option>
-        </select>
-      </label>
-      <label title="How long one bot's tick may take before it gets a strike">budget
-        <select id="budget">
-          <option value="10">10 ms</option>
-          <option value="25" selected>25 ms</option>
-          <option value="50">50 ms</option>
-        </select>
-      </label>
-    </div>
-
-    <div id="status" class="status">Waking the arena…</div>
     <ol id="feed" class="feed" aria-live="polite"></ol>
-  </section>
-
-  <aside class="panel bots-panel">
-    <div class="bots-head">
-      <h2>Bots</h2>
-      <span id="bot-count" class="muted"></span>
-    </div>
-    <div id="bot-list" class="bot-list"></div>
-    <div class="bots-actions">
-      <button id="add-bot">+ Add bot</button>
-      <button id="load-samples">Load the three samples</button>
-    </div>
-  </aside>
-</main>
-
-<section id="how" class="wrap how">
-  <h2>How it works</h2>
-  <div class="how-grid">
-    <div>
-      <h3>1. You write the code</h3>
-      <p>A bot is a Python class with a <code>tick</code> method. It runs 30 times a second and returns one
-      <code>Action</code>: which way to drive, which way to turn, whether to fire, whether to raise the shield.
-      You never touch the controls during a match.</p>
-      <pre><code>from battle import Bot, Action
-
-class MyBot(Bot):
-    name = "My Bot"
-
-    def tick(self, world):
-        enemy = world.nearest_enemy()
-        if enemy is None:
-            return Action()
-        return Action(
-            move_x=1, move_y=0,
-            turn=self.aim(world, enemy),
-            fire=enemy.distance_to(world.me) &lt; 300,
-        )</code></pre>
-    </div>
-    <div>
-      <h3>2. What your bot can see</h3>
-      <p><code>world.me</code> is your tank, <code>world.enemies</code> the rest,
-      <code>world.bullets</code> everything in the air, <code>world.walls</code> the cover.
-      Helpers do the annoying maths: <code>nearest_enemy()</code>, <code>incoming_bullets()</code>,
-      <code>aim()</code>, <code>strafe()</code>, <code>clear_shot()</code>.</p>
-      <h3>3. The rules that end it</h3>
-      <p>100 hp each, 8 damage a hit, shields halve it. The safe zone starts closing at 30 seconds and
-      sudden death starts at 110, so a match always ends inside 120 seconds. A bot that crashes or
-      blows its tick budget gets a strike, then a second one and it is out.</p>
-    </div>
-    <div>
-      <h3>4. Why results repeat</h3>
-      <p>The simulation is fixed-timestep and seeded. Same seed, same bots, same match, every time.
-      The seed is printed with the result, so a fight can be replayed exactly.</p>
-      <h3>5. Then it is a game</h3>
-      <p>Four sample bots ship with the page: <strong>Rookie</strong> (twenty lines), <strong>Gunner</strong>
-      (keeps range, dodges), <strong>Phantom</strong> (leads its shots, watches the zone) and
-      <strong>Sniper</strong> (the same ideas in C++, compiled to wasm). Start from one and beat it.</p>
-    </div>
   </div>
 </section>
 
-<footer class="site">
-  <div class="wrap">
-    <span>Bots run in your browser. Python via Pyodide, compiled to WebAssembly.</span>
-    <span id="build-note" class="muted"></span>
-  </div>
-</footer>
-
-<script type="module" src="js/main.js"></script>
+<script type="module" src="js/app.js"></script>
 </body>
 </html>

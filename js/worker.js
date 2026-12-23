@@ -43,7 +43,10 @@ function base64ToBytes(base64) {
 }
 
 async function boot() {
-  if (pyodide) return;
+  // RUNNER, not pyodide: between loading Pyodide and finishing the setup below
+  // there is a window where pyodide exists but the runner does not, and a match
+  // that arrives in that window has to wait for the runner.
+  if (RUNNER) return;
   if (booting) return booting;
   booting = (async () => {
     post({ type: 'status', text: 'loading Python runtime…' });
@@ -148,7 +151,8 @@ async function runMatch(config) {
 
     const usable = config.bots.filter((bot) => controllers.has(bot.id));
     if (!usable.length) {
-      post({ type: 'error', message: 'no bot loaded cleanly', failures });
+      const detail = failures.map((f) => `${f.name}: ${f.message}`).join('; ');
+      post({ type: 'error', message: `no bot loaded cleanly${detail ? ` (${detail})` : ''}`, failures });
       return;
     }
 

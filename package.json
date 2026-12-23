@@ -3,11 +3,15 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Write a Python bot in the browser, hit run, and watch the last tank standing win. Deterministic arena powered by Pyodide.",
+  "description": "Start a game, invite friends, each writes a bot in Python or C++, and every bot fights at once. Deterministic arena, Python via Pyodide, C++ via clang-wasm.",
   "scripts": {
     "test": "node --test tests/*.test.mjs",
     "test:py": "python3 -m unittest discover -s tests -p 'test_*.py' -v",
-    "serve": "python3 -m http.server 8080"
+    "dev": "node server/dev.mjs",
+    "serve": "node server/dev.mjs"
   },
-  "license": "MIT"
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  }
 }
