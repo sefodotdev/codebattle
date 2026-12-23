@@ -179,12 +179,29 @@ export function loadCompiler(onStatus = () => {}) {
   return clangPromise;
 }
 
+let headerPromise = null;
+
+/** bot.h has to be in the compiler's virtual filesystem: every bot includes it. */
+function loadHeader() {
+  if (headerPromise) return headerPromise;
+  headerPromise = fetch(new URL('../bots/cpp/bot.h', import.meta.url), { cache: 'no-cache' })
+    .then((response) => {
+      if (!response.ok) throw new Error(`could not load bots/cpp/bot.h (HTTP ${response.status})`);
+      return response.text();
+    })
+    .catch((error) => {
+      headerPromise = null;
+      throw error;
+    });
+  return headerPromise;
+}
+
 /**
  * Compile a bot source to a wasm module.
  * @returns {Promise<Uint8Array>}
  */
 export async function compileCpp(source, onStatus = () => {}) {
-  const runClang = await loadCompiler(onStatus);
+  const [runClang, header] = await Promise.all([loadCompiler(onStatus), loadHeader()]);
   onStatus('compiling…');
   const started = Date.now();
   const decoder = new TextDecoder();
@@ -193,7 +210,7 @@ export async function compileCpp(source, onStatus = () => {}) {
   try {
     output = await runClang(
       ['clang++', '--target=wasm32-wasip1', '-O2', '-std=c++17', 'bot.cpp', '-o', 'bot.wasm'],
-      { 'bot.cpp': source },
+      { 'bot.cpp': source, 'bot.h': header },
       {
         stderr: (bytes) => {
           if (bytes) stderr += decoder.decode(bytes);
