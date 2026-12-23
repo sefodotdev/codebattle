@@ -5,11 +5,17 @@
  * responsive, and a bot that hangs can be killed from the outside, because the
  * main thread owns this worker's lifetime.
  *
+ * Both languages sit behind the same seam: a controller is any object with a
+ * `tick(state)` method that returns five numbers. Python goes through
+ * arena/runner.py inside Pyodide; C++ goes through a WASI host. The engine
+ * cannot tell them apart.
+ *
  * Message in:  {type:'init'} | {type:'run', config} | {type:'abort'}
  * Message out: {type:'status'|'ready'|'progress'|'call'|'match'|'error', ...}
  */
 
 import { Match, CONSTANTS } from './sim.js';
+import { createWasmBot } from './wasm-runtime.js';
 
 const PYODIDE_VERSION = '0.29.0';
 const PYODIDE_BASE = `https://cdn.jsdelivr.net/pyodide/v${PYODIDE_VERSION}/full/`;
@@ -27,6 +33,13 @@ function shortPythonError(err) {
   const lines = text.trim().split('\n').filter(Boolean);
   const last = lines[lines.length - 1] || text;
   return last.replace(/^[\w.]*BotError:\s*/, '');
+}
+
+function base64ToBytes(base64) {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+  return bytes;
 }
 
 async function boot() {
@@ -65,7 +78,7 @@ RUNNER = runner.Runner()
   return booting;
 }
 
-/** Load one bot's source into the runtime, or report why it will not load. */
+/** Load one Python bot's source into the runtime, or report why it will not load. */
 function loadBot(bot) {
   try {
     RUNNER.add_bot(bot.id, bot.name, bot.source);
@@ -78,12 +91,21 @@ function loadBot(bot) {
   }
 }
 
-function controllerFor(botId) {
+/** One controller shape for both languages. */
+function pythonController(botId) {
   return {
     tick(state) {
       post({ type: 'call', tick: state.tick, bot: botId });
-      const out = RUNNER.tick_json(botId, JSON.stringify(state));
-      return JSON.parse(out);
+      return JSON.parse(RUNNER.tick_json(botId, JSON.stringify(state)));
+    },
+  };
+}
+
+function wasmController(runtime, botId) {
+  return {
+    tick(state) {
+      post({ type: 'call', tick: state.tick, bot: botId });
+      return runtime.tick(state);
     },
   };
 }
@@ -97,20 +119,40 @@ async function runMatch(config) {
   aborted = false;
   const started = Date.now();
   try {
-    await boot();
-
     const failures = [];
+    const controllers = new Map();
+    const runtimes = new Map();
+    const needsPython = config.bots.some((bot) => bot.lang !== 'cpp');
+
+    if (needsPython) await boot();
+
     for (const bot of config.bots) {
-      const failure = loadBot(bot);
-      if (failure) failures.push(failure);
+      if (bot.lang === 'cpp') {
+        try {
+          if (!bot.wasm) throw new Error('this C++ bot has not been compiled yet');
+          const runtime = await createWasmBot(base64ToBytes(bot.wasm), {
+            name: bot.name,
+            seed: config.seed * 31 + bot.id,
+          });
+          runtimes.set(bot.id, runtime);
+          controllers.set(bot.id, wasmController(runtime, bot.id));
+        } catch (err) {
+          failures.push({ id: bot.id, name: bot.name, message: err.message });
+        }
+      } else {
+        const failure = loadBot(bot);
+        if (failure) failures.push(failure);
+        else controllers.set(bot.id, pythonController(bot.id));
+      }
     }
-    const usable = config.bots.filter((b) => !failures.some((f) => f.id === b.id));
-    if (usable.length < 1) {
+
+    const usable = config.bots.filter((bot) => controllers.has(bot.id));
+    if (!usable.length) {
       post({ type: 'error', message: 'no bot loaded cleanly', failures });
       return;
     }
 
-    RUNNER.reset(config.seed);
+    if (needsPython) RUNNER.reset(config.seed);
 
     const match = new Match({
       seed: config.seed,
@@ -120,24 +162,27 @@ async function runMatch(config) {
         id: bot.id,
         name: bot.name,
         color: bot.color,
-        controller: controllerFor(bot.id),
+        controller: controllers.get(bot.id),
       })),
       preBan: config.preBan || [],
     });
 
-    // setup() runs once per bot, with the opening state
+    // setup() runs once per Python bot, with the opening state
     const opening = match.stateFor(match.tanks[0].id);
-    const setupFailures = [];
-    for (const bot of usable) {
-      try {
-        RUNNER.start_bot(bot.id, JSON.stringify(opening));
-      } catch (err) {
-        setupFailures.push({ id: bot.id, name: bot.name, message: shortPythonError(err) });
+    if (needsPython) {
+      const setupFailures = [];
+      for (const bot of usable) {
+        if (bot.lang === 'cpp') continue;
+        try {
+          RUNNER.start_bot(bot.id, JSON.stringify(opening));
+        } catch (err) {
+          setupFailures.push({ id: bot.id, name: bot.name, message: shortPythonError(err) });
+        }
       }
-    }
-    for (const failure of setupFailures) {
-      const tank = match.tanks.find((t) => t.id === failure.id);
-      if (tank) match.disqualify(tank.id, failure.message);
+      for (const failure of setupFailures) {
+        match.disqualify(failure.id, failure.message);
+        failures.push(failure);
+      }
     }
 
     // step in chunks, so the page can draw a progress bar and cancel cleanly
@@ -153,15 +198,21 @@ async function runMatch(config) {
 
     const logs = {};
     for (const bot of usable) {
-      const lines = RUNNER.take_output(bot.id);
+      const lines = bot.lang === 'cpp'
+        ? runtimes.get(bot.id).takeLog()
+        : RUNNER.take_output(bot.id);
       if (lines && lines.length) logs[bot.name] = lines.slice(-8);
     }
 
-    const elapsed = Date.now() - started;
     post({
       type: 'match',
       frames: config.headless ? null : match.frames,
-      result: { ...match.result, logs, failures: failures.concat(setupFailures), computeMs: elapsed },
+      result: {
+        ...match.result,
+        logs,
+        failures,
+        computeMs: Date.now() - started,
+      },
     });
   } catch (err) {
     post({ type: 'error', message: shortPythonError(err) || String(err) });

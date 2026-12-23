@@ -2,18 +2,21 @@
  * The page: bot editors on the right, arena on the left.
  *
  * The match itself runs in js/worker.js. This file only sends it the bot
- * sources, draws the frames that come back, and stays responsive.
+ * sources, draws the frames that come back, and stays responsive. C++ bots are
+ * compiled here (the toolchain is fetched on first use) and sent as wasm bytes.
  */
 
 import { MAPS, ARENA_HW, ARENA_HH } from './sim.js';
+import { compileCpp } from './wasm-runtime.js';
 
 const REPO_URL = 'https://github.com/sefodotdev/codebattle';
 const COLORS = ['#5eead4', '#f472b6', '#fbbf24', '#a78bfa', '#60a5fa', '#fb923c', '#34d399', '#f87171'];
-const STORAGE_KEY = 'codebattle.bots.v1';
-const SAMPLE_FILES = [
-  { file: 'rookie', name: 'Rookie' },
-  { file: 'gunner', name: 'Gunner' },
-  { file: 'phantom', name: 'Phantom' },
+const STORAGE_KEY = 'codebattle.bots.v2';
+const SAMPLES = [
+  { id: 'rookie', name: 'Rookie', lang: 'python', file: 'bots/rookie.py' },
+  { id: 'gunner', name: 'Gunner', lang: 'python', file: 'bots/gunner.py' },
+  { id: 'phantom', name: 'Phantom', lang: 'python', file: 'bots/phantom.py' },
+  { id: 'sniper', name: 'Sniper', lang: 'cpp', file: 'bots/cpp/sniper.cpp', wasm: 'bots/cpp/sniper.wasm' },
 ];
 const FRAME_MS = 1000 / 30;
 const WATCHDOG_IDLE_MS = 90000;
@@ -49,13 +52,13 @@ const els = {
 const state = {
   bots: [],
   nextId: 1,
-  active: new Map(),   // bot id -> {name, color} for the match on screen
+  active: new Map(),
   result: null,
 };
 
 let worker = null;
-let current = null;     // { config, resolve, reject, restarts }
-let lastCall = null;    // { tick, bot } from the worker
+let current = null;
+let lastCall = null;
 let watchdog = 0;
 let phase = 'idle';
 
@@ -76,9 +79,7 @@ function setStatus(text, cls = '') {
   els.status.className = `status ${cls}`.trim();
 }
 
-function lerp(a, b, t) {
-  return a + (b - a) * t;
-}
+function lerp(a, b, t) { return a + (b - a) * t; }
 
 function lerpAngle(a, b, t) {
   let diff = b - a;
@@ -87,33 +88,59 @@ function lerpAngle(a, b, t) {
   return a + diff * t;
 }
 
-function toScreen(x, y) {
-  return [x + ARENA_HW + PAD, y + ARENA_HH + PAD];
+function toScreen(x, y) { return [x + ARENA_HW + PAD, y + ARENA_HH + PAD]; }
+function pickColor(index) { return COLORS[index % COLORS.length]; }
+
+function bytesToBase64(bytes) {
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
 }
 
-function pickColor(index) {
-  return COLORS[index % COLORS.length];
+function escapeHtml(text) {
+  return String(text).replace(/[&<>"']/g, (char) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  }[char]));
 }
 
-// ------------------------------------------------------------------ bots
-async function fetchSample(file) {
-  const response = await fetch(`bots/${file}.py`);
-  if (!response.ok) throw new Error(`bots/${file}.py: HTTP ${response.status}`);
+// ------------------------------------------------------------------ samples
+async function fetchText(path) {
+  const response = await fetch(path);
+  if (!response.ok) throw new Error(`${path}: HTTP ${response.status}`);
   return response.text();
 }
 
+async function loadSample(sample) {
+  const source = await fetchText(sample.file);
+  const bot = {
+    id: 0,
+    name: sample.name,
+    color: pickColor(0),
+    lang: sample.lang,
+    source,
+    wasm: '',
+  };
+  if (sample.wasm) {
+    const response = await fetch(sample.wasm);
+    if (response.ok) bot.wasm = bytesToBase64(new Uint8Array(await response.arrayBuffer()));
+  }
+  return bot;
+}
+
 async function loadSamples(replace = true) {
-  const samples = await Promise.all(
-    SAMPLE_FILES.map(async (sample, index) => ({
-      id: index + 1,
-      name: sample.name,
-      color: pickColor(index),
-      source: await fetchSample(sample.file),
-    })),
-  );
+  const loaded = [];
+  for (const sample of SAMPLES) {
+    const bot = await loadSample(sample);
+    bot.id = loaded.length + 1;
+    bot.color = pickColor(loaded.length);
+    loaded.push(bot);
+  }
   if (replace) {
-    state.bots = samples;
-    state.nextId = samples.length + 1;
+    state.bots = loaded;
+    state.nextId = loaded.length + 1;
     renderBots();
   }
   save();
@@ -125,7 +152,9 @@ function addBot(bot) {
     id,
     name: bot.name || `Bot ${id}`,
     color: bot.color || pickColor(state.bots.length),
+    lang: bot.lang || 'python',
     source: bot.source || '',
+    wasm: bot.wasm || '',
   });
   renderBots();
   save();
@@ -137,12 +166,12 @@ function removeBot(id) {
   save();
 }
 
+// ------------------------------------------------------------------ bot cards
 function renderBots() {
   els.botList.innerHTML = '';
-  for (const bot of state.bots) {
-    els.botList.appendChild(buildBotCard(bot));
-  }
-  els.botCount.textContent = `${state.bots.length} in the arena`;
+  for (const bot of state.bots) els.botList.appendChild(buildBotCard(bot));
+  const cpp = state.bots.filter((bot) => bot.lang === 'cpp').length;
+  els.botCount.textContent = `${state.bots.length} in the arena${cpp ? ` · ${cpp} C++` : ''}`;
 }
 
 function buildBotCard(bot) {
@@ -162,14 +191,19 @@ function buildBotCard(bot) {
   name.className = 'bot-name';
   name.value = bot.name;
   name.setAttribute('aria-label', 'Bot name');
-  name.addEventListener('input', () => {
-    bot.name = name.value;
-    save();
-  });
+  name.addEventListener('input', () => { bot.name = name.value; save(); });
 
-  const badge = document.createElement('span');
-  badge.className = 'badge';
-  badge.textContent = 'python';
+  const lang = document.createElement('select');
+  lang.className = 'bot-lang';
+  lang.innerHTML = '<option value="python">python</option><option value="cpp">c++</option>';
+  lang.value = bot.lang || 'python';
+  lang.title = 'Python runs in Pyodide, C++ is compiled to wasm';
+  lang.addEventListener('change', () => {
+    bot.lang = lang.value;
+    bot.wasm = '';
+    save();
+    renderBots();
+  });
 
   const remove = document.createElement('button');
   remove.className = 'icon';
@@ -177,15 +211,19 @@ function buildBotCard(bot) {
   remove.textContent = '×';
   remove.addEventListener('click', () => removeBot(bot.id));
 
-  head.append(swatch, name, badge, remove);
+  head.append(swatch, name, lang, remove);
 
   const code = document.createElement('textarea');
   code.className = 'bot-code';
   code.spellcheck = false;
   code.value = bot.source;
   code.setAttribute('aria-label', `${bot.name} source`);
+  code.placeholder = bot.lang === 'cpp'
+    ? '#include "../bots/cpp/bot.h" paste bot.h here or use the sample'
+    : '';
   code.addEventListener('input', () => {
     bot.source = code.value;
+    if (bot.lang === 'cpp') bot.wasm = '';
     save();
   });
   code.addEventListener('keydown', (event) => {
@@ -204,35 +242,74 @@ function buildBotCard(bot) {
 
   const picker = document.createElement('select');
   picker.innerHTML = '<option value="">load a sample…</option>' +
-    SAMPLE_FILES.map((s) => `<option value="${s.file}">${s.name}</option>`).join('');
+    SAMPLES.map((s) => `<option value="${s.id}">${s.name} (${s.lang})</option>`).join('');
   picker.addEventListener('change', async () => {
-    if (!picker.value) return;
+    const sample = SAMPLES.find((s) => s.id === picker.value);
+    picker.value = '';
+    if (!sample) return;
     try {
-      const source = await fetchSample(picker.value);
-      code.value = source;
-      bot.source = source;
-      const match = /class\s+(\w+)/.exec(source);
-      if (match) {
-        bot.name = match[1];
-        name.value = bot.name;
-      }
+      const loaded = await loadSample(sample);
+      bot.lang = loaded.lang;
+      bot.source = loaded.source;
+      bot.wasm = loaded.wasm;
+      bot.name = loaded.name;
       save();
+      renderBots();
     } catch (error) {
       setStatus(`could not load the sample: ${error.message}`, 'error');
     }
-    picker.value = '';
   });
 
-  const lines = document.createElement('span');
-  const updateLines = () => {
-    lines.textContent = `${code.value.split('\n').length} lines`;
-  };
-  updateLines();
-  code.addEventListener('input', updateLines);
+  const info = document.createElement('span');
+  info.className = 'bot-info';
 
-  foot.append(picker, lines);
+  const updateInfo = () => {
+    if (bot.lang === 'cpp') {
+      const lines = bot.source.split('\n').length;
+      info.textContent = bot.wasm
+        ? `wasm ready · ${lines} lines`
+        : `not compiled · ${lines} lines`;
+      info.classList.toggle('warn', !bot.wasm);
+    } else {
+      info.textContent = `${bot.source.split('\n').length} lines`;
+      info.classList.remove('warn');
+    }
+  };
+  updateInfo();
+  code.addEventListener('input', updateInfo);
+
+  foot.append(picker, info);
+
+  if (bot.lang === 'cpp') {
+    const compile = document.createElement('button');
+    compile.className = 'compile';
+    compile.textContent = 'Compile';
+    compile.title = 'Compile this C++ to wasm. The first compile downloads the toolchain.';
+    compile.addEventListener('click', async () => {
+      compile.disabled = true;
+      try {
+        const bytes = await compileBot(bot);
+        setStatus(`${bot.name} compiled: ${bytes} bytes of wasm`);
+        updateInfo();
+      } catch (error) {
+        setStatus(error.message, 'error');
+      } finally {
+        compile.disabled = false;
+      }
+    });
+    foot.append(compile);
+  }
+
   card.append(head, code, foot);
   return card;
+}
+
+async function compileBot(bot) {
+  if (!bot.source.trim()) throw new Error('there is no C++ source to compile');
+  const bytes = await compileCpp(bot.source, (text) => setStatus(`${bot.name}: ${text}`, 'working'));
+  bot.wasm = bytesToBase64(bytes);
+  save();
+  return bytes.length;
 }
 
 function save() {
@@ -240,9 +317,7 @@ function save() {
   save.timer = setTimeout(() => {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify({ bots: state.bots, nextId: state.nextId }));
-    } catch (_) {
-      /* storage full or blocked: the page still works */
-    }
+    } catch (_) { /* storage full or blocked: the page still works */ }
   }, 300);
 }
 
@@ -256,7 +331,9 @@ function restore() {
       id: Number(bot.id) || index + 1,
       name: String(bot.name || `Bot ${index + 1}`),
       color: bot.color || pickColor(index),
+      lang: bot.lang === 'cpp' ? 'cpp' : 'python',
       source: String(bot.source || ''),
+      wasm: String(bot.wasm || ''),
     }));
     state.nextId = Number(parsed.nextId) || state.bots.length + 1;
     renderBots();
@@ -299,7 +376,8 @@ function drawWalls() {
     ctx.strokeStyle = '#2c3d4f';
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.roundRect(x, y, wall.w, wall.h, 4);
+    if (ctx.roundRect) ctx.roundRect(x, y, wall.w, wall.h, 4);
+    else ctx.rect(x, y, wall.w, wall.h);
     ctx.fill();
     ctx.stroke();
   }
@@ -311,7 +389,6 @@ function drawZone(zone) {
   const [x1, y1] = toScreen(-hw, -hh);
   const [x2, y2] = toScreen(hw, hh);
   ctx.save();
-  // dim everything outside the safe zone
   ctx.fillStyle = 'rgba(248, 113, 113, 0.07)';
   ctx.fillRect(PAD, PAD, W - PAD * 2, y1 - PAD);
   ctx.fillRect(PAD, y2, W - PAD * 2, H - PAD - y2);
@@ -343,10 +420,9 @@ function drawTank(id, x, y, heading, hp, alive, shield, energy) {
   const [sx, sy] = toScreen(x, y);
   const meta = state.active.get(id) || { color: '#8b98a9', name: '' };
 
-  ctx.save();
-  ctx.translate(sx, sy);
-
   if (!alive) {
+    ctx.save();
+    ctx.translate(sx, sy);
     ctx.strokeStyle = 'rgba(139, 152, 169, 0.5)';
     ctx.lineWidth = 2;
     ctx.beginPath();
@@ -359,6 +435,8 @@ function drawTank(id, x, y, heading, hp, alive, shield, energy) {
     return;
   }
 
+  ctx.save();
+  ctx.translate(sx, sy);
   if (shield) {
     ctx.beginPath();
     ctx.arc(0, 0, 20, 0, Math.PI * 2);
@@ -366,7 +444,6 @@ function drawTank(id, x, y, heading, hp, alive, shield, energy) {
     ctx.lineWidth = 2;
     ctx.stroke();
   }
-
   ctx.rotate(heading);
   ctx.fillStyle = 'rgba(8, 12, 18, 0.9)';
   ctx.fillRect(4, -3.5, 20, 7);
@@ -382,7 +459,6 @@ function drawTank(id, x, y, heading, hp, alive, shield, energy) {
   ctx.strokeStyle = 'rgba(8, 12, 18, 0.75)';
   ctx.stroke();
 
-  // energy ring
   ctx.beginPath();
   ctx.arc(0, 0, 18, -Math.PI / 2, -Math.PI / 2 + (Math.PI * 2 * Math.max(0, Math.min(100, energy))) / 100);
   ctx.strokeStyle = 'rgba(230, 237, 243, 0.28)';
@@ -390,7 +466,6 @@ function drawTank(id, x, y, heading, hp, alive, shield, energy) {
   ctx.stroke();
   ctx.restore();
 
-  // hp bar
   const barW = 34;
   const ratio = Math.max(0, Math.min(1, hp / 100));
   ctx.save();
@@ -534,8 +609,14 @@ function showResult(result, meta) {
     </tr>`;
   }).join('');
 
-  const failureNote = (result.failures || []).length
-    ? `<p class="sub">${result.failures.map((f) => `${escapeHtml(f.name)}: ${escapeHtml(f.message)}`).join('<br>')}</p>`
+  const failures = (result.failures || [])
+    .map((f) => `<p class="sub bad">${escapeHtml(f.name)}: ${escapeHtml(f.message)}</p>`)
+    .join('');
+
+  const logs = result.logs && Object.keys(result.logs).length
+    ? `<pre class="logs">${Object.entries(result.logs)
+      .map(([name, lines]) => `${escapeHtml(name)}:\n${lines.map(escapeHtml).join('\n')}`)
+      .join('\n\n')}</pre>`
     : '';
 
   els.overlay.innerHTML = `
@@ -546,7 +627,8 @@ function showResult(result, meta) {
       <thead><tr><th>bot</th><th>hp</th><th>damage</th><th>kills</th><th>status</th></tr></thead>
       <tbody>${rows}</tbody>
     </table>
-    ${failureNote}
+    ${failures}
+    ${logs}
     <div class="row">
       <button id="again">Run again</button>
       <button id="same">Same seed</button>
@@ -560,12 +642,6 @@ function showResult(result, meta) {
   });
   els.overlay.querySelector('#same').addEventListener('click', () => runCurrent());
   els.overlay.querySelector('#close').addEventListener('click', () => els.overlay.classList.add('hidden'));
-}
-
-function escapeHtml(text) {
-  return String(text).replace(/[&<>"']/g, (char) => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-  }[char]));
 }
 
 // ------------------------------------------------------------------ worker
@@ -641,7 +717,7 @@ function handleWorkerMessage(event) {
 function onWatchdog() {
   if (!current) {
     phase = 'idle';
-    setStatus('the Python runtime did not answer. Reload the page to try again.', 'error');
+    setStatus('the runtime did not answer. Reload the page to try again.', 'error');
     return;
   }
   const config = current.config;
@@ -694,7 +770,9 @@ function collectBots() {
       id: bot.id,
       name: bot.name.trim() || `Bot ${bot.id}`,
       color: bot.color,
+      lang: bot.lang || 'python',
       source: bot.source,
+      wasm: bot.wasm || '',
     }));
 }
 
@@ -706,6 +784,18 @@ function buildConfig(bots, seed, headless) {
     bots,
     headless,
   };
+}
+
+async function prepareCpp(bots) {
+  for (const bot of bots) {
+    if (bot.lang === 'cpp' && !bot.wasm) {
+      const model = state.bots.find((b) => b.id === bot.id);
+      setStatus(`${bot.name}: compiling C++…`, 'working');
+      const bytes = await compileBot(model);
+      bot.wasm = model.wasm;
+      setStatus(`${bot.name} compiled: ${bytes} bytes`);
+    }
+  }
 }
 
 async function runCurrent() {
@@ -723,18 +813,19 @@ async function runCurrent() {
   const seed = Number(els.seed.value) || 1;
 
   try {
+    await prepareCpp(bots);
+    renderBots();
     const message = await runMatch(buildConfig(bots, seed, false));
-    els.run.disabled = false;
-    els.series.disabled = false;
     if (!message.frames || !message.frames.length) {
       setStatus('the match produced no frames', 'error');
       return;
     }
     startPlayback(message.frames, message.result);
   } catch (error) {
+    setStatus(error.message, 'error');
+  } finally {
     els.run.disabled = false;
     els.series.disabled = false;
-    setStatus(error.message, 'error');
   }
 }
 
@@ -752,6 +843,7 @@ async function runSeries() {
   const base = Number(els.seed.value) || 1;
   const results = [];
   try {
+    await prepareCpp(bots);
     for (let i = 0; i < 10; i++) {
       setStatus(`series · match ${i + 1} of 10`, 'working');
       const message = await runMatch(buildConfig(bots, base + i, true));
@@ -844,8 +936,7 @@ async function init() {
     }
   }
 
-  const workerSupported = typeof Worker !== 'undefined';
-  if (!workerSupported) {
+  if (typeof Worker === 'undefined') {
     setStatus('this browser cannot run the arena (no web worker support)', 'error');
     return;
   }

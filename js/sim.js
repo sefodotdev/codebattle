@@ -278,11 +278,13 @@ export class Match {
 
   /** The one thing every runtime sees: a plain object of arrays. */
   stateFor(tankId) {
+    const meIndex = this.tanks.findIndex((t) => t.id === tankId);
     return {
       tick: this.tick,
       time: this.time,
       dt: DT,
       me: tankId,
+      meIndex,
       zone: [this.zone.hw, this.zone.hh],
       arena: [ARENA_HW, ARENA_HH],
       walls: this.map.walls.map((w) => [w.x, w.y, w.w, w.h]),

@@ -65,6 +65,7 @@ The three bots that ship with the page are the rest of the documentation:
 | [`bots/rookie.py`](bots/rookie.py) | beginner | aim, drive, shoot. About twenty lines. |
 | [`bots/gunner.py`](bots/gunner.py) | intermediate | hold a range, strafe, dodge incoming bullets, do not shoot through walls. |
 | [`bots/phantom.py`](bots/phantom.py) | hard | lead a moving target, score positions against bullets and the safe zone, spend energy on purpose. |
+| [`bots/cpp/sniper.cpp`](bots/cpp/sniper.cpp) | intermediate, C++ | the same ideas as Gunner in C++, compiled to wasm. |
 
 Full reference: [`docs/API.md`](docs/API.md).
 
@@ -100,8 +101,8 @@ winner, which is what the determinism test asserts.
 ## Tests
 
 ```bash
-npm test          # the engine: collisions, damage, elimination, win conditions, budget, determinism
-npm run test:py   # the bot API, the runner, and all three sample bots in plain CPython
+npm test          # the engine, plus the compiled C++ bot playing a real match
+npm run test:py   # the bot API, the runner, and all three Python sample bots in plain CPython
 ```
 
 `npm test` runs a full headless match and checks that a winner comes out, that the same seed
@@ -127,11 +128,19 @@ docs/API.md         the full bot API reference
 
 ## Languages
 
-Python bots run through Pyodide today. The engine talks to a runtime through one narrow contract: it
-hands over a plain state object and gets back five numbers. That is the seam a second language plugs
-into, and `js/worker.js` is the only file that would change.
+**Python** runs in the tab through Pyodide. **C++** compiles to `wasm32-wasip1` with clang (compiled
+to WebAssembly too) and runs in a small WASI host next to the Python bots.
 
-C++ status: see [docs/CPP.md](docs/CPP.md).
+Both sit behind the same seam: the engine hands a runtime a state and gets back five numbers. It
+cannot tell which language a bot is in, and the sample lineup mixes them.
+
+- Write C++ in a bot box, set the language to `c++`, press **Compile**. The toolchain is fetched on
+  first use (about 100 MB, cached after that), and a compile takes 250-500 ms.
+- [`bots/cpp/sniper.cpp`](bots/cpp/sniper.cpp) ships precompiled, so a C++ bot can be dropped into a
+  match without compiling anything.
+- Build locally with `clang++ --target=wasm32-wasip1 -O2 sniper.cpp -o sniper.wasm`, or `zig c++`.
+
+Details, the state struct and the export list: [docs/CPP.md](docs/CPP.md).
 
 ## Notes
 
