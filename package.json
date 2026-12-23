@@ -1,0 +1,13 @@
+{
+  "name": "codebattle",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Write a Python bot in the browser, hit run, and watch the last tank standing win. Deterministic arena powered by Pyodide.",
+  "scripts": {
+    "test": "node --test tests/",
+    "test:py": "python3 -m unittest discover -s tests -p 'test_*.py' -v",
+    "serve": "python3 -m http.server 8080"
+  },
+  "license": "MIT"
+}
