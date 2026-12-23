@@ -30,6 +30,18 @@ def configure(constants):
             setattr(_battle, name, float(value) if not isinstance(value, bool) else value)
 
 
+def _as_state(state):
+    """Accept a dict, JSON text, or a JavaScript object proxy."""
+    if isinstance(state, dict):
+        return state
+    if isinstance(state, (str, bytes)):
+        return json.loads(state)
+    to_py = getattr(state, "to_py", None)
+    if to_py is not None:
+        return to_py()
+    return dict(state)
+
+
 def _action_list(result):
     if result is None:
         return [0.0, 0.0, 0.0, 0.0, 0.0]
@@ -141,7 +153,7 @@ class Runner:
         bot = self.bots.get(bot_id)
         if bot is None:
             raise BotError("bot %s is not loaded" % bot_id)
-        world = _battle.World(state, rng=bot.rng)
+        world = _battle.World(_as_state(state), rng=bot.rng)
         try:
             bot.setup(world)
         except Exception as exc:  # noqa: BLE001
@@ -154,7 +166,7 @@ class Runner:
         bot = self.bots.get(bot_id)
         if bot is None:
             raise BotError("bot %s is not loaded" % bot_id)
-        world = _battle.World(state, rng=bot.rng)
+        world = _battle.World(_as_state(state), rng=bot.rng)
         buffer = io.StringIO()
         try:
             with redirect_stdout(buffer):
@@ -172,8 +184,7 @@ class Runner:
         The engine talks to every runtime in exactly this shape, which is what
         lets a compiled C++ bot sit in the same seat as a Python one.
         """
-        state = state_json if isinstance(state_json, dict) else json.loads(state_json)
-        return json.dumps(self.tick(bot_id, state))
+        return json.dumps(self.tick(bot_id, _as_state(state_json)))
 
     def _capture_output(self, bot_id, buffer):
         text = buffer.getvalue()

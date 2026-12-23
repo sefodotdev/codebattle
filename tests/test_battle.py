@@ -134,6 +134,17 @@ class RunnerTest(unittest.TestCase):
         self.assertIn("ZeroDivisionError", message)
         self.assertIn("line 4", message)
 
+    def test_state_may_arrive_as_json_text(self):
+        source = "from battle import Bot, Action\nclass Quiet(Bot):\n    def tick(self, w):\n        return Action(move_x=w.me.hp / 100.0)\n"
+        runner = Runner()
+        runner.add_bot(1, "Quiet", source)
+        runner.reset()
+        import json
+        out = runner.tick_json(1, json.dumps(make_state()))
+        self.assertEqual(json.loads(out)[0], 1.0)
+        # setup() has to accept the same shapes
+        runner.start_bot(1, json.dumps(make_state()))
+
     def test_print_is_captured(self):
         source = "from battle import Bot\nclass Chatty(Bot):\n    def tick(self, w):\n        print('hello', w.tick)\n"
         runner = Runner()

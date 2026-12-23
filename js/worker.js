@@ -130,7 +130,7 @@ async function runMatch(config) {
     const setupFailures = [];
     for (const bot of usable) {
       try {
-        RUNNER.start_bot(bot.id, opening);
+        RUNNER.start_bot(bot.id, JSON.stringify(opening));
       } catch (err) {
         setupFailures.push({ id: bot.id, name: bot.name, message: shortPythonError(err) });
       }
