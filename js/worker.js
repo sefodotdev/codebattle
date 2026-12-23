@@ -52,11 +52,11 @@ async function boot() {
 
     const base = new URL('../arena/', import.meta.url);
     const [battleSrc, runnerSrc] = await Promise.all([
-      fetch(new URL('battle.py', base)).then((r) => {
+      fetch(new URL('battle.py', base), { cache: 'no-cache' }).then((r) => {
         if (!r.ok) throw new Error(`battle.py: HTTP ${r.status}`);
         return r.text();
       }),
-      fetch(new URL('runner.py', base)).then((r) => {
+      fetch(new URL('runner.py', base), { cache: 'no-cache' }).then((r) => {
         if (!r.ok) throw new Error(`runner.py: HTTP ${r.status}`);
         return r.text();
       }),

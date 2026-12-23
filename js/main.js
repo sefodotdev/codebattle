@@ -108,7 +108,8 @@ function escapeHtml(text) {
 
 // ------------------------------------------------------------------ samples
 async function fetchText(path) {
-  const response = await fetch(path);
+  // revalidate, so an edited sample bot is never served from a stale cache
+  const response = await fetch(path, { cache: 'no-cache' });
   if (!response.ok) throw new Error(`${path}: HTTP ${response.status}`);
   return response.text();
 }
@@ -124,7 +125,7 @@ async function loadSample(sample) {
     wasm: '',
   };
   if (sample.wasm) {
-    const response = await fetch(sample.wasm);
+    const response = await fetch(sample.wasm, { cache: 'no-cache' });
     if (response.ok) bot.wasm = bytesToBase64(new Uint8Array(await response.arrayBuffer()));
   }
   return bot;

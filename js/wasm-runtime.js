@@ -187,20 +187,33 @@ export async function compileCpp(source, onStatus = () => {}) {
   const runClang = await loadCompiler(onStatus);
   onStatus('compiling…');
   const started = Date.now();
+  const decoder = new TextDecoder();
+  let stderr = '';
   let output;
   try {
     output = await runClang(
       ['clang++', '--target=wasm32-wasip1', '-O2', '-std=c++17', 'bot.cpp', '-o', 'bot.wasm'],
       { 'bot.cpp': source },
-      { stderr: () => {} },
+      {
+        stderr: (bytes) => {
+          if (bytes) stderr += decoder.decode(bytes);
+        },
+      },
     );
   } catch (error) {
-    const files = error && error.files ? Object.keys(error.files) : [];
-    const message = files.includes('bot.wasm') ? 'the compiler rejected the source' : 'compilation failed';
-    throw new Error(`${message}${error && error.message ? `: ${error.message}` : ''}`);
+    const detail = stderr
+      .trim()
+      .split('\n')
+      .filter(Boolean)
+      .slice(-6)
+      .join('\n');
+    throw new Error(`compilation failed${detail ? `:\n${detail}` : `: ${error && error.message}`}`);
+  }
+  if (!output || !output['bot.wasm']) {
+    const detail = stderr.trim().split('\n').filter(Boolean).slice(-6).join('\n');
+    throw new Error(`the compiler produced no bot.wasm${detail ? `:\n${detail}` : ''}`);
   }
   const wasm = output['bot.wasm'];
-  if (!wasm) throw new Error('the compiler produced no bot.wasm');
   onStatus(`compiled in ${((Date.now() - started) / 1000).toFixed(1)}s`);
   return wasm;
 }
