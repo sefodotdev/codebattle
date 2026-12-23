@@ -60,9 +60,10 @@ for the time or a random number still produces the same match every time. Use `a
 ## Build it
 
 **In the page.** Write C++ in a bot box, set its language to `c++`, press **Compile**. The first
-compile downloads the toolchain (clang 22 compiled to WebAssembly, about 100 MB, cached by the
-browser afterwards), and takes a few seconds on a normal connection. After that a compile is
-**250-500 ms**, measured on this machine; the sample bot compiles in about 300 ms.
+compile downloads the toolchain (clang 22 compiled to WebAssembly, about 104 MB, cached by the
+browser afterwards) and waits for that download. Once it is cached, compiling the sample bot takes
+about a second in the page and produces a 13,711-byte module, byte-identical to the one committed
+here.
 
 **On your machine.** Any clang with a wasm32-wasip1 target works:
 

@@ -12,6 +12,8 @@ its own. When every bot is in, you press run, the match plays out, and the last 
 - **Hard to cheat by accident.** Each bot gets a per-tick time budget. A bot that crashes or blows
   the budget gets a strike, then a second one and it is out of the match.
 
+Live at <https://sefodotdev.github.io/codebattle/>.
+
 ## Run it
 
 ```bash
@@ -135,7 +137,8 @@ Both sit behind the same seam: the engine hands a runtime a state and gets back 
 cannot tell which language a bot is in, and the sample lineup mixes them.
 
 - Write C++ in a bot box, set the language to `c++`, press **Compile**. The toolchain is fetched on
-  first use (about 100 MB, cached after that), and a compile takes 250-500 ms.
+  first use (about 104 MB, cached after that); after that a compile of the sample takes about a
+  second.
 - [`bots/cpp/sniper.cpp`](bots/cpp/sniper.cpp) ships precompiled, so a C++ bot can be dropped into a
   match without compiling anything.
 - Build locally with `clang++ --target=wasm32-wasip1 -O2 sniper.cpp -o sniper.wasm`, or `zig c++`.
