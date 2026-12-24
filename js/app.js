@@ -293,6 +293,7 @@ function showScreen(name) {
   }
   if (name === 'match') $('match-code').textContent = app.snapshot ? app.snapshot.code : '-----';
   if (name === 'home') maybeResumeTutorial();
+  showTutorialCard();
 }
 
 function homeError(message) {
@@ -1102,14 +1103,18 @@ function showResult(result, winner) {
       const source = playback.test.source;
       setCode(source);
       app.dirty = true;
+      copyBot.textContent = 'Copied to editor';
+      copyBot.disabled = true;
       if (app.session) {
         app.session.act('save', { source }).then(() => {
           app.dirty = false;
           setEditorStatus('the tested bot is back in the editor', 'ok');
+          toast('Bot copied to editor', 'ok');
           renderLobby();
         }).catch((error) => setEditorStatus(error.message, 'bad'));
       } else {
         setEditorStatus('the tested bot is back in the editor', 'ok');
+        toast('Bot copied to editor', 'ok');
       }
     });
   }
@@ -1150,7 +1155,7 @@ function onCodeChange(text) {
 // mode and the tutorial; shared replays go through openSharedMatch instead.
 // `roster` entries need {seat,name,color,lang,source,wasm} so the share-link
 // codec and standings colors work the same as a lobby match.
-async function watchLocalMatch({ bots, roster, seed, mapId, tickBudgetMs = 25, idleLines = [], progressPrefix = 'simulating' }) {
+async function watchLocalMatch({ roster, seed, mapId, tickBudgetMs = 25, idleLines = [], progressPrefix = 'simulating' }) {
   const key = `local:${seed}:${Math.random().toString(36).slice(2, 8)}`;
   app.matchKey = key;
   app.meta = new Map(roster.map((entry) => [entry.seat, { name: entry.name, color: entry.color }]));
@@ -1161,6 +1166,15 @@ async function watchLocalMatch({ bots, roster, seed, mapId, tickBudgetMs = 25, i
   $('overlay').classList.add('hidden');
   $('feed').innerHTML = '';
   const match = { seed, mapId, tickBudgetMs, startedAt: Date.now(), roster };
+  // Worker and sim key combatants by `id`; roster/share-link entries use `seat`.
+  const bots = roster.map((entry) => ({
+    id: entry.seat,
+    name: entry.name,
+    color: entry.color,
+    lang: entry.lang,
+    source: entry.source,
+    wasm: entry.wasm,
+  }));
   setMatchStatus(`${progressPrefix}…`);
   const message = await app.runner.runMatch({
     bots, seed, mapId, tickBudgetMs, headless: false,
@@ -1196,7 +1210,6 @@ async function testBot() {
       lang: foe.lang, source: foe.source, wasm: foe.wasm,
     };
     const message = await watchLocalMatch({
-      bots: [you, them],
       roster: [you, them],
       seed: Math.floor(Math.random() * 0x7fffffff) || 1,
       mapId,
@@ -1253,7 +1266,7 @@ function clearTutorial() {
 
 function showTutorialCard() {
   const card = $('tutorial-card');
-  if (tutorialStep < 0 || tutorialStep >= TUTORIAL_STEPS.length) {
+  if (app.screen !== 'home' || tutorialStep < 0 || tutorialStep >= TUTORIAL_STEPS.length) {
     card.classList.add('hidden');
     return;
   }
@@ -1275,7 +1288,7 @@ function maybeResumeTutorial() {
 
 function startTutorial() {
   const saved = loadTutorial();
-  tutorialStep = saved && saved.step < TUTORIAL_STEPS.length ? saved.step : 0;
+  tutorialStep = saved && saved.step >= 0 && saved.step < TUTORIAL_STEPS.length ? saved.step : 0;
   saveTutorial(tutorialStep);
   if (app.session) detach();
   app.matchKey = null;
@@ -1299,7 +1312,6 @@ async function watchTutorialStep() {
       lang: rookie.lang, source: rookie.source, wasm: rookie.wasm,
     };
     const message = await watchLocalMatch({
-      bots: [you, them],
       roster: [you, them],
       seed: TUTORIAL_SEED,
       mapId: 'yard',
@@ -1609,6 +1621,7 @@ async function route() {
     try {
       const session = await RemoteLobby.resume(saved);
       attach(session, { pushHash: false });
+      toast('Reconnected to lobby', 'ok');
       return;
     } catch (error) {
       dropSession(code);
