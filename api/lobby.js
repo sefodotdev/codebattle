@@ -32,8 +32,46 @@ import {
 const LOCK_TTL_MS = 4000;
 const LOCK_TRIES = 5;
 
+// Per-IP fixed-window limits on the two actions that create work. The hour
+// window is part of the counter key, so counts reset themselves; the TTL is
+// only cleanup. Generous on purpose: this stops scripts, not game nights.
+const RATE_WINDOW_MS = 60 * 60 * 1000;
+const RATE_LIMITS = { create: 5, join: 20 };
+
 const lobbyKey = (code) => `lobby:${code}`;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function headerValue(req, name) {
+  const value = (req.headers || {})[name];
+  const text = Array.isArray(value) ? value[0] : value;
+  return typeof text === 'string' ? text.trim() : '';
+}
+
+/** Best-effort client IP: first XFF hop, then the CDN headers, else 'unknown'. */
+function clientIp(req) {
+  const fwd = headerValue(req, 'x-forwarded-for');
+  return (fwd && fwd.split(',')[0].trim())
+    || headerValue(req, 'cf-connecting-ip')
+    || headerValue(req, 'x-real-ip')
+    || 'unknown';
+}
+
+/**
+ * Returns null when the action is allowed, else { retryAfter } in seconds.
+ * Counts attempts, including ones that will fail downstream — that is the
+ * point of a limiter.
+ */
+async function rateLimit(store, req, action, now) {
+  const max = RATE_LIMITS[action];
+  if (!max) return null;
+  const ip = clientIp(req).slice(0, 64);
+  const window = Math.floor(now / RATE_WINDOW_MS);
+  const key = `ratelimit:${action}:${ip}:${window}`;
+  const count = await store.incr(key, Math.ceil(RATE_WINDOW_MS / 1000) + 60);
+  if (count <= max) return null;
+  const retryAfter = Math.max(1, Math.ceil(((window + 1) * RATE_WINDOW_MS - now) / 1000));
+  return { retryAfter };
+}
 
 function send(res, status, body) {
   res.statusCode = status;
@@ -134,6 +172,18 @@ async function postLobby(store, req, res) {
   if (!body) return send(res, 400, { error: 'the request body is not JSON' });
   const action = String(body.action || '');
   const now = Date.now();
+
+  if (action === 'create' || action === 'join') {
+    const limited = await rateLimit(store, req, action, now);
+    if (limited) {
+      res.setHeader('retry-after', String(limited.retryAfter));
+      return send(res, 429, {
+        error: `too many ${action} attempts from this address, try again later`,
+        code: 'rate_limited',
+        retryAfter: limited.retryAfter,
+      });
+    }
+  }
 
   if (action === 'create') {
     for (let attempt = 0; attempt < 6; attempt += 1) {

@@ -7,18 +7,31 @@
  * roster, and every browser simulates the same fight, so nobody streams frames
  * and everyone sees the same winner.
  */
-import { MAPS } from './sim.js';
+import { MAPS, DT, SHRINK_START, SUDDEN_DEATH } from './sim.js';
 import { Arena } from './render.js';
 import { MatchRunner, bytesToBase64 } from './match-runner.js';
 import { RemoteLobby, LocalLobby } from './lobby-client.js';
-import { startBlocker, normalizeCode, MAX_COMBATANTS } from '../shared/lobby.js';
-import { TEMPLATES, templateFor, isTemplate } from '../shared/templates.js';
+import {
+  startBlocker,
+  normalizeCode,
+  MAX_COMBATANTS,
+  encodeMatchToken,
+  decodeMatchToken,
+} from '../shared/lobby.js';
+import { TEMPLATES, templateFor, isTemplate, TUTORIAL_STEPS, TUTORIAL_SEED } from '../shared/templates.js';
 import { CodeEditor } from './editor.js';
 
 const REPO_URL = 'https://github.com/sefodotdev/codebattle';
 const SESSION_KEY = 'codebattle.sessions.v2';
 const NAME_KEY = 'codebattle.name.v1';
 const FRAME_MS = 1000 / 30;
+const COUNTDOWN_SECONDS = 3;
+// Warnings fire one phase-length before the sim constants kick in, so players
+// hear "closes in 10s" while there is still time to react.
+const ZONE_WARN_AT = SHRINK_START - 10;
+const SUDDEN_WARN_AT = SUDDEN_DEATH - 20;
+const REJOIN_KEY = 'codebattle.rejoin.v1';
+const SOUND_FOR_KIND = { kill: 'kill', dq: 'kill', strike: 'warn', end: 'end', start: 'start' };
 
 const SAMPLES = [
   { id: 'rookie', name: 'Rookie', lang: 'python', file: 'bots/rookie.py', blurb: '20 lines: aim, drive, shoot' },
@@ -70,7 +83,207 @@ const playback = {
   result: null,
   match: null,
   mapId: 'yard',
+  warnZone: false,
+  warnSudden: false,
+  prevFrame: null,
+  test: null,
+  tutorial: null,
 };
+
+// --------------------------------------------------------------- audio
+// Procedural WebAudio: no assets, just oscillators and filtered noise.
+// Browsers only allow audio after a user gesture, so the first pointer/key
+// anywhere builds the context; until then every play() is a silent no-op.
+const sfx = {
+  ctx: null,
+  master: null,
+  ready: false,
+  lastPlay: {},
+
+  ensure() {
+    if (this.ctx) {
+      if (this.ctx.state === 'suspended') this.ctx.resume().catch(() => {});
+      return true;
+    }
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return false;
+      this.ctx = new AC();
+      this.master = this.ctx.createGain();
+      this.master.gain.value = 0.35;
+      this.master.connect(this.ctx.destination);
+      this.ready = true;
+      return true;
+    } catch (_) {
+      return false;
+    }
+  },
+
+  gate(name, ms) {
+    const now = performance.now();
+    if (now - (this.lastPlay[name] || 0) < ms) return false;
+    this.lastPlay[name] = now;
+    return true;
+  },
+
+  tone({ f0, f1 = f0, dur = 0.1, type = 'square', gain = 0.15, when = 0 }) {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const t = ctx.currentTime + when;
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(f0, t);
+    if (f1 !== f0) osc.frequency.exponentialRampToValueAtTime(Math.max(1, f1), t + dur);
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(gain, t + 0.008);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    osc.connect(g);
+    g.connect(this.master);
+    osc.start(t);
+    osc.stop(t + dur + 0.02);
+  },
+
+  noise({ dur = 0.15, freq = 1200, gain = 0.2, when = 0 }) {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const t = ctx.currentTime + when;
+    const len = Math.max(1, Math.floor(ctx.sampleRate * dur));
+    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < len; i += 1) data[i] = (Math.random() * 2 - 1) * (1 - i / len);
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.value = freq;
+    filter.Q.value = 0.8;
+    const g = ctx.createGain();
+    g.gain.value = gain;
+    src.connect(filter);
+    filter.connect(g);
+    g.connect(this.master);
+    src.start(t);
+  },
+
+  play(name) {
+    if (!this.ready && !this.ensure()) return;
+    switch (name) {
+      case 'shoot':
+        if (!this.gate('shoot', 70)) return;
+        this.tone({ f0: 720, f1: 180, dur: 0.07, type: 'square', gain: 0.10 });
+        break;
+      case 'hit':
+        if (!this.gate('hit', 45)) return;
+        this.tone({ f0: 240, f1: 90, dur: 0.09, type: 'triangle', gain: 0.22 });
+        break;
+      case 'shield':
+        if (!this.gate('shield', 80)) return;
+        this.tone({ f0: 520, f1: 880, dur: 0.12, type: 'sine', gain: 0.12 });
+        break;
+      case 'kill':
+        if (!this.gate('kill', 120)) return;
+        this.tone({ f0: 320, f1: 50, dur: 0.32, type: 'sawtooth', gain: 0.22 });
+        this.noise({ dur: 0.25, freq: 900, gain: 0.18 });
+        break;
+      case 'warn':
+        if (!this.gate('warn', 250)) return;
+        this.tone({ f0: 440, dur: 0.09, type: 'square', gain: 0.12 });
+        this.tone({ f0: 440, dur: 0.09, type: 'square', gain: 0.12, when: 0.14 });
+        break;
+      case 'count':
+        this.tone({ f0: 660, dur: 0.06, type: 'sine', gain: 0.15 });
+        break;
+      case 'start':
+        this.tone({ f0: 523, dur: 0.08, type: 'triangle', gain: 0.15 });
+        this.tone({ f0: 784, dur: 0.12, type: 'triangle', gain: 0.15, when: 0.09 });
+        break;
+      case 'end':
+        this.tone({ f0: 523, dur: 0.1, type: 'triangle', gain: 0.16 });
+        this.tone({ f0: 659, dur: 0.1, type: 'triangle', gain: 0.16, when: 0.1 });
+        this.tone({ f0: 784, dur: 0.18, type: 'triangle', gain: 0.18, when: 0.2 });
+        break;
+      default:
+        break;
+    }
+  },
+};
+
+// --------------------------------------------------------------- toasts
+// Short-lived banners pinned to the top of the window (#toasts in index.html).
+// They live outside the arena overlay, so they can never collide with the
+// result screen; finishPlayback clears them anyway.
+function toast(text, cls = '') {
+  const box = $('toasts');
+  if (!box) return;
+  const el = document.createElement('div');
+  el.className = `toast ${cls}`.trim();
+  el.textContent = text;
+  box.appendChild(el);
+  setTimeout(() => {
+    el.classList.add('out');
+    setTimeout(() => el.remove(), 400);
+  }, 3000);
+}
+
+function clearToasts() {
+  const box = $('toasts');
+  if (box) box.innerHTML = '';
+}
+
+// Sound is derived from frame diffs, not sim events: a growing bullet list
+// means someone fired, a dropping hp means a hit (the shield flag picks the
+// sound). Tank rows are fixed-order, so index i is the same tank every tick.
+function audioTick(prev, cur) {
+  if (!sfx.ready || !prev) return;
+  const added = cur.bullets.length - prev.bullets.length;
+  for (let i = 0; i < Math.min(Math.max(added, 0), 3); i += 1) sfx.play('shoot');
+  for (let i = 0; i < cur.tanks.length; i += 1) {
+    const p = prev.tanks[i];
+    const c = cur.tanks[i];
+    if (!p || !c) continue;
+    if (c[4] < p[4] - 0.001 && !(c[5] === 0 && p[5] === 1)) {
+      sfx.play(c[6] ? 'shield' : 'hit');
+    }
+  }
+}
+
+let countdownToken = 0;
+
+// ~3s "Starting in 3…2…1…" over the arena before playback begins. Invalidated
+// by stopPlayback so leaving mid-count never starts a match late.
+function countdown(seconds = COUNTDOWN_SECONDS) {
+  return new Promise((resolve) => {
+    const token = ++countdownToken;
+    const overlay = $('overlay');
+    overlay.innerHTML = `
+      <div class="countdown">
+        <div class="count-num">${seconds}</div>
+        <div class="count-sub">get ready…</div>
+      </div>`;
+    overlay.classList.remove('hidden');
+    const num = overlay.querySelector('.count-num');
+    const sub = overlay.querySelector('.count-sub');
+    let left = seconds;
+    const done = () => {
+      overlay.classList.add('hidden');
+      resolve();
+    };
+    const tick = () => {
+      if (token !== countdownToken) return resolve();
+      sfx.play('count');
+      left -= 1;
+      if (left <= 0) return done();
+      num.textContent = left;
+      sub.textContent = left === 1 ? 'here we go' : 'get ready…';
+      num.style.animation = 'none';
+      void num.offsetWidth;
+      num.style.animation = '';
+      setTimeout(tick, 1000);
+    };
+    setTimeout(tick, 1000);
+  });
+}
 
 // ---------------------------------------------------------------- screens
 function showScreen(name) {
@@ -79,6 +292,8 @@ function showScreen(name) {
     $(`screen-${id}`).classList.toggle('active', id === name);
   }
   if (name === 'match') $('match-code').textContent = app.snapshot ? app.snapshot.code : '-----';
+  if (name === 'home') maybeResumeTutorial();
+  showTutorialCard();
 }
 
 function homeError(message) {
@@ -171,9 +386,55 @@ async function sampleBot(sample) {
 }
 
 // ------------------------------------------------------------- the lobby
+// Rejoin: sessionStorage (not localStorage) so the slot dies with the browser
+// session. One slot is enough — a player is in one lobby at a time.
+function saveRejoin(session) {
+  if (!session || session.local) return;
+  try {
+    sessionStorage.setItem(REJOIN_KEY, JSON.stringify({
+      code: session.code, playerId: session.playerId, token: session.token, at: Date.now(),
+    }));
+  } catch (_) { /* private mode: rejoin just won't survive a reload */ }
+}
+
+function loadRejoin() {
+  try {
+    const raw = sessionStorage.getItem(REJOIN_KEY);
+    const parsed = raw ? JSON.parse(raw) : null;
+    return parsed && parsed.code && parsed.playerId && parsed.token ? parsed : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function clearRejoin() {
+  try { sessionStorage.removeItem(REJOIN_KEY); } catch (_) { /* ignore */ }
+}
+
+// Runs once at startup, before the home join form is shown. Returns true when
+// a lobby was resumed (attach already switched the screen).
+async function tryRejoin() {
+  const saved = loadRejoin();
+  if (!saved) return false;
+  try {
+    const session = await RemoteLobby.resume({
+      code: normalizeCode(saved.code), playerId: saved.playerId, token: saved.token,
+    });
+    saveRejoin(session);
+    attach(session, { pushHash: true });
+    toast('Reconnected to lobby', 'ok');
+    return true;
+  } catch (error) {
+    clearRejoin();
+    homeError(friendly(error));
+    return false;
+  }
+}
+
 function attach(session, { pushHash = true } = {}) {
   detach();
   app.session = session;
+  saveRejoin(session);
   app.snapshot = session.snapshot;
   app.dirty = false;
 
@@ -429,8 +690,10 @@ function friendly(error) {
 
 function leaveToHome(message) {
   detach();
+  clearRejoin();
   app.matchKey = null;
   stopPlayback();
+  stopConfetti();
   if (location.hash && location.hash !== '#/') location.hash = '#/';
   showScreen('home');
   if (message) homeError(message);
@@ -449,18 +712,24 @@ async function leaveGame() {
   leaveToHome('');
 }
 
+function copyText(text, button, doneText = 'Copied') {
+  const done = () => {
+    if (!button) return;
+    const was = button.textContent;
+    button.textContent = doneText;
+    setTimeout(() => { button.textContent = was; }, 1400);
+  };
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(done).catch(() => window.prompt('Copy this', text));
+  } else {
+    window.prompt('Copy this', text);
+  }
+}
+
 function copyInvite() {
   if (!app.session) return;
   const link = `${location.origin}${location.pathname}#/lobby/${app.session.code}`;
-  const done = () => {
-    $('copy-link').textContent = 'Copied';
-    setTimeout(() => { $('copy-link').textContent = 'Copy invite link'; }, 1400);
-  };
-  if (navigator.clipboard && navigator.clipboard.writeText) {
-    navigator.clipboard.writeText(link).then(done).catch(() => window.prompt('Copy this link', link));
-  } else {
-    window.prompt('Copy this link', link);
-  }
+  copyText(link, $('copy-link'));
 }
 
 async function toggleReady() {
@@ -501,6 +770,7 @@ async function addPracticeBot() {
 async function startMatch(snapshot) {
   const match = snapshot.match;
   app.matchKey = `${snapshot.code}:${match.seed}`;
+  const key = app.matchKey;
   app.busy = false;
   showScreen('match');
   $('overlay').classList.add('hidden');
@@ -535,9 +805,12 @@ async function startMatch(snapshot) {
       setMatchStatus('the match produced no frames', 'error');
       return;
     }
+    await countdown();
+    if (app.matchKey !== key || app.screen !== 'match') return;
     // Everyone starts at the same wall-clock moment: skip whatever of the fight
     // already happened while this tab was simulating (capped, so a slow tab
-    // still sees the opening).
+    // still sees the opening). Computed after the countdown so all clients
+    // line up on the same beat.
     const elapsed = Math.max(0, Date.now() - match.startedAt);
     const skip = Math.min(Math.floor((elapsed / 1000) * 30), 45, message.frames.length - 1);
     startPlayback(message.frames, message.result, match, skip);
@@ -558,9 +831,17 @@ function startPlayback(frames, result, match, startIndex = 0) {
   playback.speed = Number($('speed').value) || 1;
   playback.events = result.events || [];
   playback.eventIndex = 0;
+  playback.warnZone = false;
+  playback.warnSudden = false;
+  playback.prevFrame = null;
+  playback.test = null;
+  playback.tutorial = null;
+  stopConfetti();
+  clearToasts();
   $('overlay').classList.add('hidden');
   $('feed').innerHTML = '';
   setMatchStatus(`seed ${result.seed} · ${result.mapName || match.mapId}`);
+  sfx.play('start');
   playback.raf = requestAnimationFrame(playbackLoop);
 }
 
@@ -568,6 +849,7 @@ function stopPlayback() {
   if (playback.raf) cancelAnimationFrame(playback.raf);
   playback.raf = 0;
   playback.frames = null;
+  countdownToken += 1;
 }
 
 function playbackLoop(now) {
@@ -586,6 +868,19 @@ function playbackLoop(now) {
   const next = playback.frames[Math.min(playback.index + 1, lastIndex)];
   app.arena.frame(frame, next, Math.min(1, playback.acc / FRAME_MS), app.meta);
   pumpFeed(frame.t);
+  audioTick(playback.prevFrame, frame);
+  playback.prevFrame = frame;
+  const tSec = frame.t * DT;
+  if (!playback.warnZone && tSec >= ZONE_WARN_AT) {
+    playback.warnZone = true;
+    toast('The zone closes in 10s', 'warn');
+    sfx.play('warn');
+  }
+  if (!playback.warnSudden && tSec >= SUDDEN_WARN_AT) {
+    playback.warnSudden = true;
+    toast('Sudden death in 20s', 'warn');
+    sfx.play('warn');
+  }
 
   if (playback.index >= lastIndex) {
     finishPlayback();
@@ -602,6 +897,8 @@ function pumpFeed(tick) {
     item.className = event.kind;
     item.textContent = `${(event.tick / 30).toFixed(1).padStart(5, '0')}s  ${event.text}`;
     feed.appendChild(item);
+    const snd = SOUND_FOR_KIND[event.kind];
+    if (snd) sfx.play(snd);
   }
   feed.scrollTop = feed.scrollHeight;
 }
@@ -612,6 +909,8 @@ function finishPlayback() {
   if (!result) return;
   const winner = result.standings.find((row) => row.id === result.winnerId);
   setMatchStatus(`finished · ${result.reason} · seed ${result.seed}`);
+  clearToasts();
+  sfx.play('end');
   showResult(result, winner);
 }
 
@@ -631,10 +930,72 @@ function framesHash(frames) {
   return (h >>> 0).toString(16);
 }
 
+// ------------------------------------------------- result celebration
+// Confetti for the result overlay: DOM pieces with real gravity, spawned only
+// for a winner (a draw gets none). Independent of the arena particle system —
+// the overlay sits above the canvas.
+const CONFETTI_COLORS = ['#5eead4', '#f472b6', '#fbbf24', '#93c5fd', '#a78bfa', '#f87171'];
+let confettiRaf = 0;
+
+function stopConfetti() {
+  if (confettiRaf) cancelAnimationFrame(confettiRaf);
+  confettiRaf = 0;
+  document.querySelectorAll('#overlay .confetti').forEach((el) => el.remove());
+}
+
+function celebrate() {
+  stopConfetti();
+  const overlay = $('overlay');
+  const layer = document.createElement('div');
+  layer.className = 'confetti';
+  overlay.appendChild(layer);
+  const pieces = [];
+  for (let i = 0; i < 50; i += 1) {
+    const el = document.createElement('i');
+    el.style.left = `${4 + Math.random() * 92}%`;
+    el.style.background = CONFETTI_COLORS[i % CONFETTI_COLORS.length];
+    layer.appendChild(el);
+    pieces.push({
+      el,
+      y: -12 - Math.random() * 60,
+      vy: 30 + Math.random() * 80,
+      sway: Math.random() * Math.PI * 2,
+      rot: Math.random() * 360,
+      vr: (Math.random() - 0.5) * 320,
+    });
+  }
+  const GRAVITY = 240;
+  const deadline = performance.now() + 7000;
+  let last = performance.now();
+  const step = (now) => {
+    const dt = Math.min(0.05, (now - last) / 1000);
+    last = now;
+    const floor = overlay.clientHeight || 600;
+    let alive = false;
+    for (const p of pieces) {
+      p.vy += GRAVITY * dt;
+      p.y += p.vy * dt;
+      p.sway += dt * 2.4;
+      p.rot += p.vr * dt;
+      p.el.style.transform = `translate(${Math.sin(p.sway) * 22}px, ${p.y}px) rotate(${p.rot}deg)`;
+      if (p.y < floor + 30) alive = true;
+    }
+    if (alive && now < deadline && layer.isConnected) {
+      confettiRaf = requestAnimationFrame(step);
+    } else {
+      layer.remove();
+      confettiRaf = 0;
+    }
+  };
+  confettiRaf = requestAnimationFrame(step);
+}
+
 function showResult(result, winner) {
   const overlay = $('overlay');
+  stopConfetti();
   const winnerName = winner ? winner.name : 'Nobody';
-  const title = result.winnerId === null ? 'Draw' : `${winnerName} wins`;
+  const isDraw = result.winnerId === null;
+  const title = isDraw ? 'Draw' : `${winnerName} wins`;
   const rows = result.standings.map((row) => {
     const color = (app.meta.get(row.id) || {}).color || '#8b98a9';
     const status = row.status === 'alive' ? 'alive' : row.status;
@@ -659,10 +1020,29 @@ function showResult(result, winner) {
 
   const hash = playback.frames ? framesHash(playback.frames) : '';
 
+  // Extra actions depend on how this match was started: a Test run can hand
+  // the bot back to the editor, a tutorial step offers the next one.
+  let extra = `<div class="row result-actions">
+      <button id="share-match" class="primary">Share this match</button>
+    </div>`;
+  if (playback.test) {
+    extra += `<div class="row result-actions">
+      <button id="copy-test-bot">Copy this bot to editor</button>
+    </div>`;
+  }
+  if (playback.tutorial) {
+    const last = playback.tutorial.step >= TUTORIAL_STEPS.length - 1;
+    extra += `<div class="row result-actions">
+      <button id="tut-next" class="primary">${last ? 'Enter the arena' : 'Next step'}</button>
+      <button id="tut-skip">Skip tutorial</button>
+    </div>`;
+  }
+
   overlay.innerHTML = `
-    <h2>${escapeHtml(title)}</h2>
+    <h2${isDraw ? '' : ' class="win"'}>${escapeHtml(title)}</h2>
     <p class="sub">${escapeHtml(result.reason)} · seed ${result.seed} · ${result.time.toFixed(1)}s ·
       ${result.ticks} ticks${hash ? ` · match ${hash}` : ''}</p>
+    ${extra}
     <table>
       <thead><tr><th>bot</th><th>hp</th><th>damage</th><th>kills</th><th>status</th></tr></thead>
       <tbody>${rows}</tbody>
@@ -670,20 +1050,43 @@ function showResult(result, winner) {
     ${failures}
     ${logs}
     <div class="row">
-      <button id="back-to-lobby" class="primary">Back to lobby</button>
+      <button id="back-to-lobby" class="primary">${app.session ? 'Back to lobby' : 'Back home'}</button>
       <button id="watch-again">Watch again</button>
     </div>
   `;
   overlay.classList.remove('hidden');
+  if (!isDraw) celebrate();
 
+  overlay.querySelector('#share-match').addEventListener('click', async (event) => {
+    const button = event.currentTarget;
+    try {
+      const token = await encodeMatchToken(playback.match);
+      copyText(`${location.origin}${location.pathname}#/match/${token}`, button, 'Link copied');
+    } catch (error) {
+      button.textContent = error.message || 'Too big to share';
+      setTimeout(() => { button.textContent = 'Share this match'; }, 2400);
+    }
+  });
   overlay.querySelector('#watch-again').addEventListener('click', () => {
-    if (playback.frames && playback.match) startPlayback(playback.frames, playback.result, playback.match, 0);
+    if (playback.frames && playback.match) {
+      // startPlayback clears the test/tutorial markers; keep them so the
+      // result screen offers the same extra actions after a re-watch.
+      const test = playback.test;
+      const tut = playback.tutorial;
+      startPlayback(playback.frames, playback.result, playback.match, 0);
+      playback.test = test;
+      playback.tutorial = tut;
+    }
   });
   overlay.querySelector('#back-to-lobby').addEventListener('click', async () => {
     const session = app.session;
     app.matchKey = null;
     stopPlayback();
-    if (session && app.snapshot && app.snapshot.status === 'running') {
+    if (!session) {
+      leaveToHome('');
+      return;
+    }
+    if (app.snapshot && app.snapshot.status === 'running') {
       try {
         await session.act('reset');
       } catch (error) {
@@ -693,6 +1096,45 @@ function showResult(result, winner) {
     showScreen('lobby');
     renderLobby();
   });
+
+  const copyBot = overlay.querySelector('#copy-test-bot');
+  if (copyBot && playback.test) {
+    copyBot.addEventListener('click', () => {
+      const source = playback.test.source;
+      setCode(source);
+      app.dirty = true;
+      copyBot.textContent = 'Copied to editor';
+      copyBot.disabled = true;
+      if (app.session) {
+        app.session.act('save', { source }).then(() => {
+          app.dirty = false;
+          setEditorStatus('the tested bot is back in the editor', 'ok');
+          toast('Bot copied to editor', 'ok');
+          renderLobby();
+        }).catch((error) => setEditorStatus(error.message, 'bad'));
+      } else {
+        setEditorStatus('the tested bot is back in the editor', 'ok');
+        toast('Bot copied to editor', 'ok');
+      }
+    });
+  }
+
+  const tutNext = overlay.querySelector('#tut-next');
+  if (tutNext && playback.tutorial) {
+    tutNext.addEventListener('click', () => {
+      const step = playback.tutorial.step;
+      if (step >= TUTORIAL_STEPS.length - 1) {
+        finishTutorial();
+        return;
+      }
+      tutorialStep = step + 1;
+      saveTutorial(tutorialStep);
+      showTutorialCard();
+      watchTutorialStep().catch((error) => setMatchStatus(error.message, 'error'));
+    });
+  }
+  const tutSkip = overlay.querySelector('#tut-skip');
+  if (tutSkip) tutSkip.addEventListener('click', skipTutorial);
 }
 
 // --------------------------------------------------------------- the test
@@ -708,36 +1150,210 @@ function onCodeChange(text) {
   app.session.save(patch);
 }
 
+// Simulate a local (non-lobby) fight and play it back with the full game-feel
+// pipeline: countdown, particles, audio, toasts, result overlay. Used by Test
+// mode and the tutorial; shared replays go through openSharedMatch instead.
+// `roster` entries need {seat,name,color,lang,source,wasm} so the share-link
+// codec and standings colors work the same as a lobby match.
+async function watchLocalMatch({ roster, seed, mapId, tickBudgetMs = 25, idleLines = [], progressPrefix = 'simulating' }) {
+  const key = `local:${seed}:${Math.random().toString(36).slice(2, 8)}`;
+  app.matchKey = key;
+  app.meta = new Map(roster.map((entry) => [entry.seat, { name: entry.name, color: entry.color }]));
+  app.arena.mapId = mapId;
+  app.arena.idle(mapId, idleLines.length ? idleLines : ['the bots are warming up…']);
+  showScreen('match');
+  $('match-code').textContent = app.snapshot ? app.snapshot.code : 'test';
+  $('overlay').classList.add('hidden');
+  $('feed').innerHTML = '';
+  const match = { seed, mapId, tickBudgetMs, startedAt: Date.now(), roster };
+  // Worker and sim key combatants by `id`; roster/share-link entries use `seat`.
+  const bots = roster.map((entry) => ({
+    id: entry.seat,
+    name: entry.name,
+    color: entry.color,
+    lang: entry.lang,
+    source: entry.source,
+    wasm: entry.wasm,
+  }));
+  setMatchStatus(`${progressPrefix}…`);
+  const message = await app.runner.runMatch({
+    bots, seed, mapId, tickBudgetMs, headless: false,
+  }, {
+    onStatus: (text, cls) => setMatchStatus(text, cls),
+    onProgress: (tick, total) => setMatchStatus(`${progressPrefix}… ${Math.round((tick / total) * 100)}%`),
+  });
+  if (!message.frames || !message.frames.length) {
+    setMatchStatus('the match produced no frames', 'error');
+    return null;
+  }
+  await countdown();
+  if (app.matchKey !== key || app.screen !== 'match') return null;
+  startPlayback(message.frames, message.result, match, 0);
+  return message;
+}
+
 async function testBot() {
   const me = app.session && app.session.me();
   if (!me || !me.source.trim()) return setEditorStatus('write some code first', 'bad');
   if (me.lang === 'cpp' && !me.wasm) return setEditorStatus('compile your C++ first', 'bad');
-  setEditorStatus('running a practice match…', 'working');
+  const opponent = SAMPLES.find((s) => s.id === $('test-opp').value) || SAMPLES[0];
+  const mapId = $('test-map').value || 'yard';
+  setEditorStatus(`setting up a fight against ${opponent.name}…`, 'working');
   try {
-    const sample = await sampleBot(SAMPLES[0]);
-    const bots = [
-      { id: 1, name: me.name || 'You', color: '#5eead4', lang: me.lang, source: me.source, wasm: me.wasm },
-      { id: 2, name: sample.name, color: '#f472b6', lang: sample.lang, source: sample.source, wasm: sample.wasm },
-    ];
-    const { result } = await app.runner.runMatch({
-      bots,
-      seed: 7,
-      mapId: app.snapshot ? app.snapshot.mapId : 'yard',
-      tickBudgetMs: 25,
-      headless: true,
-    }, { onStatus: (text) => setEditorStatus(text, 'working') });
-
-    const mine = result.standings.find((row) => row.id === 1);
-    const failure = (result.failures || []).find((f) => f.id === 1);
+    const foe = await sampleBot(opponent);
+    const you = {
+      seat: 1, name: me.name || 'You', color: '#5eead4',
+      lang: me.lang, source: me.source, wasm: me.wasm,
+    };
+    const them = {
+      seat: 2, name: foe.name, color: '#f472b6',
+      lang: foe.lang, source: foe.source, wasm: foe.wasm,
+    };
+    const message = await watchLocalMatch({
+      roster: [you, them],
+      seed: Math.floor(Math.random() * 0x7fffffff) || 1,
+      mapId,
+      idleLines: [`you vs ${foe.name}`, 'watch it fight — full game feel'],
+      progressPrefix: 'simulating the practice match',
+    });
+    if (!message) return;
+    playback.test = { source: me.source, name: me.name || 'You' };
+    const failure = (message.result.failures || []).find((f) => f.id === 1);
     if (failure) {
       setEditorStatus(`your bot did not load: ${failure.message}`, 'bad');
       return;
     }
-    const verdict = result.winnerId === 1 ? 'you won' : result.winnerId === null ? 'a draw' : 'you lost';
+    const mine = message.result.standings.find((row) => row.id === 1);
     const strike = mine && mine.note ? ` · ${mine.note}` : '';
-    setEditorStatus(`practice match: ${verdict} in ${result.time.toFixed(1)}s${strike}`, verdict === 'you lost' ? '' : 'ok');
+    setEditorStatus(`practice match done${strike}`, 'ok');
   } catch (error) {
     setEditorStatus(error.message, 'bad');
+    if (app.screen === 'match') {
+      showScreen('lobby');
+      renderLobby();
+    }
+  }
+}
+
+// ------------------------------------------------------------- tutorial
+// Three guided steps (shared/templates.js TUTORIAL_STEPS): each patches the
+// bot and runs a watchable seed-42 fight vs Rookie. Progress lives in
+// sessionStorage so a refresh resumes where the player left off.
+const TUTORIAL_KEY = 'codebattle.tutorial.v1';
+let tutorialStep = -1;
+let tutorialRunning = false;
+
+function loadTutorial() {
+  try {
+    const parsed = JSON.parse(sessionStorage.getItem(TUTORIAL_KEY) || 'null');
+    return parsed && Number.isInteger(parsed.step) ? parsed : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function saveTutorial(step) {
+  try {
+    sessionStorage.setItem(TUTORIAL_KEY, JSON.stringify({ step }));
+  } catch (_) { /* private mode: tutorial just restarts next time */ }
+}
+
+function clearTutorial() {
+  try {
+    sessionStorage.removeItem(TUTORIAL_KEY);
+  } catch (_) { /* ignore */ }
+}
+
+function showTutorialCard() {
+  const card = $('tutorial-card');
+  if (app.screen !== 'home' || tutorialStep < 0 || tutorialStep >= TUTORIAL_STEPS.length) {
+    card.classList.add('hidden');
+    return;
+  }
+  const step = TUTORIAL_STEPS[tutorialStep];
+  $('tutorial-title').textContent = step.title;
+  $('tutorial-blurb').textContent = step.blurb;
+  $('tutorial-watch').textContent = tutorialStep === 0 ? 'Watch it fight' : 'Watch the next step fight';
+  card.classList.remove('hidden');
+}
+
+function maybeResumeTutorial() {
+  if (app.session || tutorialStep >= 0) return;
+  const saved = loadTutorial();
+  if (saved && saved.step >= 0 && saved.step < TUTORIAL_STEPS.length) {
+    tutorialStep = saved.step;
+    showTutorialCard();
+  }
+}
+
+function startTutorial() {
+  const saved = loadTutorial();
+  tutorialStep = saved && saved.step >= 0 && saved.step < TUTORIAL_STEPS.length ? saved.step : 0;
+  saveTutorial(tutorialStep);
+  if (app.session) detach();
+  app.matchKey = null;
+  showScreen('home');
+  showTutorialCard();
+  homeError('');
+}
+
+async function watchTutorialStep() {
+  if (tutorialRunning || playback.raf) return;
+  if (tutorialStep < 0 || tutorialStep >= TUTORIAL_STEPS.length) return;
+  tutorialRunning = true;
+  try {
+    const step = TUTORIAL_STEPS[tutorialStep];
+    const rookie = await sampleBot(SAMPLES[0]);
+    const you = {
+      seat: 1, name: 'You', color: '#5eead4', lang: 'python', source: step.source, wasm: '',
+    };
+    const them = {
+      seat: 2, name: rookie.name, color: '#f472b6',
+      lang: rookie.lang, source: rookie.source, wasm: rookie.wasm,
+    };
+    const message = await watchLocalMatch({
+      roster: [you, them],
+      seed: TUTORIAL_SEED,
+      mapId: 'yard',
+      idleLines: [step.title.toLowerCase(), 'seed 42 · the same fight every time'],
+      progressPrefix: 'tutorial match',
+    });
+    if (message) playback.tutorial = { step: tutorialStep };
+  } finally {
+    tutorialRunning = false;
+  }
+}
+
+function skipTutorial() {
+  tutorialStep = -1;
+  playback.tutorial = null;
+  clearTutorial();
+  showTutorialCard();
+  if (app.screen === 'match') leaveToHome('');
+}
+
+async function finishTutorial() {
+  tutorialStep = -1;
+  playback.tutorial = null;
+  clearTutorial();
+  showTutorialCard();
+  const source = TUTORIAL_STEPS[TUTORIAL_STEPS.length - 1].source;
+  const name = homeName() || 'You';
+  rememberName(name);
+  homeError('');
+  try {
+    const session = await LocalLobby.create({ name, lang: 'python', source });
+    for (const id of ['gunner', 'phantom', 'sniper']) {
+      const bot = SAMPLES.find((s) => s.id === id);
+      const loaded = await sampleBot(bot);
+      await session.act('addbot', loaded);
+    }
+    attach(session);
+    setCode(source);
+    setEditorStatus('tutorial done — this is your bot. Edit it, then start the match.', 'ok');
+  } catch (error) {
+    homeError(friendly(error));
+    showScreen('home');
   }
 }
 
@@ -769,6 +1385,11 @@ function fillSelects() {
   $('sample').innerHTML = '<option value="">load a sample…</option>'
     + '<option value="template">start over (blank template)</option>'
     + SAMPLES.map((s) => `<option value="${s.id}">${s.name} (${s.lang})</option>`).join('');
+  $('test-opp').innerHTML = SAMPLES
+    .filter((s) => s.lang === 'python')
+    .map((s) => `<option value="${s.id}">${s.name}</option>`)
+    .join('');
+  $('test-map').innerHTML = MAPS.map((m) => `<option value="${m.id}">${m.name}</option>`).join('');
 }
 
 function wire() {
@@ -778,6 +1399,11 @@ function wire() {
     joinGame();
   });
   $('practice').addEventListener('click', startPractice);
+  $('tutorial').addEventListener('click', startTutorial);
+  $('tutorial-watch').addEventListener('click', () => {
+    watchTutorialStep().catch((error) => homeError(error.message));
+  });
+  $('tutorial-skip').addEventListener('click', skipTutorial);
   $('join-code').addEventListener('input', () => {
     $('join-code').value = $('join-code').value.toUpperCase().replace(/[^A-Z0-9]/g, '');
   });
@@ -887,6 +1513,12 @@ function wire() {
   window.addEventListener('beforeunload', () => {
     if (app.session && !app.session.local) app.session.flushSoon(0);
   });
+
+  // Browsers only allow audio after a user gesture: the first click or key
+  // anywhere builds the AudioContext so the match sounds are ready.
+  for (const ev of ['pointerdown', 'keydown']) {
+    window.addEventListener(ev, () => sfx.ensure(), { once: false });
+  }
 }
 
 function codeFromHash() {
@@ -894,7 +1526,82 @@ function codeFromHash() {
   return match ? normalizeCode(match[1]) : '';
 }
 
+function matchTokenFromHash() {
+  const match = location.hash.match(/^#\/match\/(.+)$/);
+  return match ? match[1] : null;
+}
+
+// A #/match/<token> link is a viewer-only replay: decode the roster, run the
+// same deterministic sim, watch it. No lobby, no editor, no session.
+async function openSharedMatch(token) {
+  let decoded;
+  try {
+    decoded = await decodeMatchToken(token);
+  } catch (error) {
+    return showMatchError(error.message || 'that match link is not valid');
+  }
+  if (!MAPS.some((m) => m.id === decoded.mapId)) {
+    return showMatchError('that match link names an unknown map');
+  }
+  detach();
+  app.matchKey = `share:${decoded.seed}`;
+  app.meta = new Map(decoded.roster.map((entry) => [entry.seat, { name: entry.name, color: entry.color }]));
+  app.arena.mapId = decoded.mapId;
+  app.arena.idle(decoded.mapId, ['replaying a shared match…', 'same seed, same bots, same fight']);
+  showScreen('match');
+  $('match-code').textContent = 'shared';
+  $('overlay').classList.add('hidden');
+  $('feed').innerHTML = '';
+  setMatchStatus('replaying a shared match…');
+  try {
+    const message = await app.runner.runMatch({
+      bots: decoded.bots,
+      seed: decoded.seed,
+      mapId: decoded.mapId,
+      tickBudgetMs: decoded.tickBudgetMs,
+      headless: false,
+    }, {
+      onStatus: (text, cls) => setMatchStatus(text, cls),
+      onProgress: (tick, total) => setMatchStatus(`replaying… ${Math.round((tick / total) * 100)}%`),
+    });
+    if (!message.frames || !message.frames.length) {
+      return showMatchError('the match produced no frames');
+    }
+    const match = {
+      seed: decoded.seed,
+      mapId: decoded.mapId,
+      tickBudgetMs: decoded.tickBudgetMs,
+      startedAt: Date.now(),
+      roster: decoded.roster,
+    };
+    await countdown();
+    if (app.matchKey !== `share:${decoded.seed}` || app.screen !== 'match') return;
+    startPlayback(message.frames, message.result, match, 0);
+  } catch (error) {
+    showMatchError(error.message || 'the match could not be replayed');
+  }
+}
+
+function showMatchError(message) {
+  showScreen('match');
+  $('match-code').textContent = 'shared';
+  setMatchStatus('could not open this match', 'error');
+  const overlay = $('overlay');
+  overlay.innerHTML = `
+    <h2>Bad match link</h2>
+    <p class="sub">${escapeHtml(message)}</p>
+    <div class="row"><button id="match-error-home" class="primary">Back home</button></div>
+  `;
+  overlay.classList.remove('hidden');
+  overlay.querySelector('#match-error-home').addEventListener('click', () => leaveToHome(''));
+}
+
 async function route() {
+  const shared = matchTokenFromHash();
+  if (shared !== null) {
+    await openSharedMatch(shared);
+    return;
+  }
   const code = codeFromHash();
   if (!code) {
     if (app.session) detach();
@@ -914,6 +1621,7 @@ async function route() {
     try {
       const session = await RemoteLobby.resume(saved);
       attach(session, { pushHash: false });
+      toast('Reconnected to lobby', 'ok');
       return;
     } catch (error) {
       dropSession(code);
@@ -937,11 +1645,20 @@ function init() {
   $('home-name').value = rememberedName();
   $('repo-link').href = REPO_URL;
 
-  if (location.hash.startsWith('#/lobby/')) {
+  if (location.hash.startsWith('#/lobby/') || location.hash.startsWith('#/match/')) {
     route().catch((error) => homeError(error.message));
   } else {
-    showScreen('home');
-    $('home-name').focus();
+    // Rejoin runs before the home join form is shown: a returning player lands
+    // back in their lobby (or straight into a running match) with one fetch.
+    tryRejoin().then((rejoined) => {
+      if (rejoined) return;
+      showScreen('home');
+      $('home-name').value = rememberedName();
+      $('home-name').focus();
+    }).catch(() => {
+      showScreen('home');
+      $('home-name').focus();
+    });
   }
 
   // Warm Pyodide up while the player is still typing their name.

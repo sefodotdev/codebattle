@@ -21,6 +21,10 @@ export class Arena {
     this.ctx = canvas.getContext('2d');
     this.W = canvas.width;
     this.H = canvas.height;
+    this.particles = [];
+    this.prevHp = new Map();
+    this.shake = 0;
+    this.lastFrameAt = 0;
   }
 
   get map() {
@@ -182,10 +186,80 @@ export class Arena {
     ctx.restore();
   }
 
+  /**
+   * A bullet hit, from the renderer's side: sim events carry no hit
+   * coordinates, but a bullet does 4-8 hp while the zone and sudden death
+   * chip ~0.2, so an hp drop over 1 between frames is a bullet impact.
+   */
+  detectHits(frame, meta) {
+    for (const tank of frame.tanks) {
+      const hp = tank[4];
+      const prev = this.prevHp.get(tank[0]);
+      this.prevHp.set(tank[0], hp);
+      if (prev !== undefined && prev - hp > 1) {
+        const info = meta && typeof meta.get === 'function' ? meta.get(tank[0]) : null;
+        this.impact(tank[1], tank[2], (info && info.color) || '#f87171');
+      }
+    }
+  }
+
+  /** Spawn a burst + a little screen shake at a world position. */
+  impact(x, y, color = '#ffe08a') {
+    const [sx, sy] = this.screen(x, y);
+    for (let i = 0; i < 8; i += 1) {
+      const angle = Math.random() * Math.PI * 2;
+      const speed = 40 + Math.random() * 120;
+      this.particles.push({
+        x: sx,
+        y: sy,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed - 40,
+        life: 0.5,
+        maxLife: 0.5,
+        color,
+      });
+    }
+    if (this.particles.length > 60) this.particles.splice(0, this.particles.length - 60);
+    this.shake = Math.min(6, this.shake + 3.5);
+  }
+
+  stepFx(dt) {
+    for (const p of this.particles) {
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.vy += 300 * dt;
+      p.life -= dt;
+    }
+    this.particles = this.particles.filter((p) => p.life > 0);
+    this.shake *= Math.exp(-dt / 0.08);
+    if (this.shake < 0.05) this.shake = 0;
+  }
+
+  drawParticles() {
+    const { ctx } = this;
+    ctx.save();
+    for (const p of this.particles) {
+      ctx.globalAlpha = Math.max(0, p.life / p.maxLife);
+      ctx.fillStyle = p.color;
+      ctx.fillRect(p.x - 1.5, p.y - 1.5, 3, 3);
+    }
+    ctx.restore();
+  }
+
   /** @param {Map<number,{name:string,color:string}>} meta by seat id */
   frame(frame, next, alpha, meta) {
     const { ctx } = this;
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const dt = this.lastFrameAt ? Math.min(0.05, (now - this.lastFrameAt) / 1000) : 1 / 60;
+    this.lastFrameAt = now;
+    this.stepFx(dt);
     this.clear(this.mapId);
+    this.detectHits(frame, meta);
+
+    ctx.save();
+    if (this.shake > 0.3) {
+      ctx.translate((Math.random() * 2 - 1) * this.shake, (Math.random() * 2 - 1) * this.shake);
+    }
     if (frame.zone) this.zone(frame.zone);
 
     const ahead = new Map();
@@ -200,11 +274,15 @@ export class Arena {
       const heading = later ? lerpAngle(tank[3], later[3], alpha) : tank[3];
       this.tank(meta.get(tank[0]), x, y, heading, tank[4], tank[5], tank[6], tank[7]);
     }
-    ctx.save();
+    this.drawParticles();
     ctx.restore();
   }
 
   idle(mapId, lines) {
+    this.particles = [];
+    this.prevHp = new Map();
+    this.shake = 0;
+    this.lastFrameAt = 0;
     this.clear(mapId);
     const { ctx, W, H } = this;
     ctx.save();

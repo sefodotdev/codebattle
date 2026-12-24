@@ -452,3 +452,102 @@ button.icon:hover { color: var(--bad); background: none; }
   .editor-head .bot-name { min-width: 90px; }
   .editor-head select { max-width: 130px; }
 }
+
+/* ------------------------------------------------------------- toasts (#4) */
+#toasts {
+  position: fixed;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: center;
+  z-index: 60;
+  pointer-events: none;
+}
+.toast {
+  padding: 9px 18px;
+  border-radius: 999px;
+  background: rgba(13, 17, 23, 0.92);
+  border: 1px solid var(--line);
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 600;
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.5);
+  animation: toast-in 180ms ease-out;
+  transition: opacity 350ms ease, transform 350ms ease;
+}
+.toast.warn { border-color: rgba(251, 191, 36, 0.55); color: var(--amber); }
+.toast.ok { border-color: var(--accent-dim); color: var(--accent); }
+.toast.out { opacity: 0; transform: translateY(-6px); }
+@keyframes toast-in {
+  from { opacity: 0; transform: translateY(-8px) scale(0.96); }
+}
+
+/* ---------------------------------------------------------- countdown (#4) */
+.overlay .countdown { display: flex; flex-direction: column; align-items: center; gap: 10px; }
+.count-num {
+  font-size: 96px;
+  font-weight: 800;
+  line-height: 1;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+  animation: count-pop 0.9s ease-out;
+}
+.count-sub {
+  color: var(--muted);
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+}
+@keyframes count-pop {
+  0% { transform: scale(1.25); opacity: 0.4; }
+  100% { transform: scale(1); opacity: 1; }
+}
+
+/* ------------------------------------------------------ tutorial card */
+.tutorial-card {
+  position: fixed;
+  left: 16px;
+  bottom: 16px;
+  width: 300px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: rgba(13, 17, 23, 0.94);
+  border: 1px solid var(--accent-dim);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.55);
+  z-index: 55;
+}
+.tutorial-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.tutorial-head b { font-size: 14px; color: var(--accent); }
+.tutorial-card p { margin: 0 0 10px; font-size: 13px; color: var(--muted); line-height: 1.45; }
+.tutorial-actions { display: flex; gap: 8px; }
+.tutorial-actions .primary { flex: 1; }
+
+/* ------------------------------------------------- result celebration */
+.overlay h2.win {
+  font-size: 2.4em;
+  letter-spacing: 0.01em;
+}
+.overlay .confetti {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+.overlay .confetti i {
+  position: absolute;
+  top: -12px;
+  width: 8px;
+  height: 12px;
+  border-radius: 2px;
+  will-change: transform;
+}
+.overlay .result-actions { margin: 10px 0 4px; }

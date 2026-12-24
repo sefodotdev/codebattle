@@ -67,6 +67,13 @@ class RedisStore {
     await this.command(['DEL', key]);
   }
 
+  /** INCR with a TTL armed on the first increment. Returns the new count. */
+  async incr(key, ttlSeconds) {
+    const count = await this.command(['INCR', key]);
+    if (count === 1) await this.command(['EXPIRE', key, ttlSeconds]);
+    return count;
+  }
+
   async lock(name, token, ttlMs) {
     const result = await this.command(['SET', `lock:${name}`, token, 'NX', 'PX', Math.max(1000, ttlMs)]);
     return result === 'OK';
@@ -111,6 +118,18 @@ class MemoryStore {
 
   async del(key) {
     this.map.delete(key);
+  }
+
+  async incr(key, ttlSeconds) {
+    const now = Date.now();
+    const entry = this.map.get(key);
+    if (!entry || (entry.expiresAt && entry.expiresAt < now)) {
+      this.map.set(key, { value: JSON.stringify(1), expiresAt: now + ttlSeconds * 1000 });
+      return 1;
+    }
+    const count = (JSON.parse(entry.value) || 0) + 1;
+    entry.value = JSON.stringify(count);
+    return count;
   }
 
   async lock(name, token) {

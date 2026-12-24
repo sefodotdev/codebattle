@@ -15,7 +15,7 @@
   <div class="home-card">
     <div class="logo-big" aria-hidden="true"></div>
     <h1>Code Battle</h1>
-    <p class="tagline">Write the bot. It aims and dodges for itself. Last tank standing wins.</p>
+    <p class="tagline">Write a Python/C++ bot. Fight your friends' bots. Last tank standing wins.</p>
 
     <label class="field">
       <span>Your name</span>
@@ -31,7 +31,8 @@
       <button type="submit">Join</button>
     </form>
 
-    <button id="practice" class="link">Practice against the sample bots</button>
+    <button id="practice" class="primary xl">Practice against the sample bots</button>
+    <button id="tutorial" class="link">First time? Take the 3-minute tutorial</button>
     <p id="home-error" class="bad" role="alert"></p>
   </div>
   <p class="home-note">
@@ -91,7 +92,9 @@
         <select id="sample" aria-label="Load a sample bot">
           <option value="">load a sample…</option>
         </select>
-        <button id="test" title="Run a quick practice match with this bot">Test</button>
+        <select id="test-opp" aria-label="Practice opponent"></select>
+        <select id="test-map" aria-label="Practice map"></select>
+        <button id="test" title="Run a practice match and watch it">Test</button>
         <button id="compile" class="hidden">Compile</button>
       </div>
       <div id="code-host" class="code-host hidden"></div>
@@ -128,6 +131,18 @@
   </div>
 </section>
 
+<div id="tutorial-card" class="tutorial-card hidden" role="dialog" aria-label="Tutorial">
+  <div class="tutorial-head">
+    <b id="tutorial-title">Tutorial</b>
+    <button id="tutorial-skip" class="ghost">Skip tutorial</button>
+  </div>
+  <p id="tutorial-blurb"></p>
+  <div class="tutorial-actions">
+    <button id="tutorial-watch" class="primary">Watch it fight</button>
+  </div>
+</div>
+
+<div id="toasts" aria-live="polite"></div>
 <script type="module" src="js/app.js"></script>
 </body>
 </html>
