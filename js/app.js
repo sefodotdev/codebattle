@@ -805,15 +805,11 @@ async function startMatch(snapshot) {
       setMatchStatus('the match produced no frames', 'error');
       return;
     }
+    const openingFrame = message.frames[0];
+    app.arena.frame(openingFrame, openingFrame, 0, app.meta);
     await countdown();
     if (app.matchKey !== key || app.screen !== 'match') return;
-    // Everyone starts at the same wall-clock moment: skip whatever of the fight
-    // already happened while this tab was simulating (capped, so a slow tab
-    // still sees the opening). Computed after the countdown so all clients
-    // line up on the same beat.
-    const elapsed = Math.max(0, Date.now() - match.startedAt);
-    const skip = Math.min(Math.floor((elapsed / 1000) * 30), 45, message.frames.length - 1);
-    startPlayback(message.frames, message.result, match, skip);
+    startPlayback(message.frames, message.result, match, 0);
   } catch (error) {
     setMatchStatus(error.message, 'error');
   }

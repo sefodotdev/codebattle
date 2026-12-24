@@ -510,6 +510,7 @@ button.icon:hover { color: var(--bad); background: none; }
 
 /* ---------------------------------------------------------- countdown (#4) */
 .overlay .countdown { display: flex; flex-direction: column; align-items: center; gap: 10px; }
+.overlay:has(.countdown) { background: rgba(4, 7, 10, 0.48); }
 .count-num {
   font-size: 96px;
   font-weight: 800;
