@@ -421,3 +421,148 @@ export function startBlocker(lobby) {
   if (notReady.length) return `waiting on ${notReady.map((p) => p.name).join(', ')}`;
   return null;
 }
+
+// ------------------------------------------------------- shared matches
+// A #/match/<token> link carries everything needed to re-simulate a fight:
+// seed, map, tick budget and the full roster (bot sources included). The JSON
+// is UTF-8 encoded, deflated via CompressionStream when that is smaller, then
+// base64url'd. The first character marks the mode: 'z' = deflate, 'u' =
+// uncompressed. decodeMatchToken validates every field before a sim runs.
+export const MATCH_TOKEN_MAX = 900000;
+
+function bytesToBase64Url(bytes) {
+  let bin = '';
+  const CHUNK = 0x8000;
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + CHUNK));
+  }
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function base64UrlToBytes(text) {
+  const b64 = text.replace(/-/g, '+').replace(/_/g, '/');
+  const bin = atob(b64 + '='.repeat((4 - (b64.length % 4)) % 4));
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+
+async function deflate(bytes) {
+  const stream = new Blob([bytes]).stream().pipeThrough(new CompressionStream('deflate-raw'));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+async function inflate(bytes) {
+  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+/** Everything a viewer needs to replay a match, as one URL-safe token. */
+export async function encodeMatchToken(match) {
+  const payload = {
+    v: 1,
+    seed: match.seed,
+    map: match.mapId,
+    t: match.tickBudgetMs,
+    r: (match.roster || []).map((entry) => ({
+      s: entry.seat,
+      n: entry.name,
+      l: entry.lang,
+      c: entry.color,
+      src: entry.source || '',
+      w: entry.wasm || '',
+    })),
+  };
+  const plain = new TextEncoder().encode(JSON.stringify(payload));
+  let mode = 'u';
+  let out = plain;
+  if (typeof CompressionStream !== 'undefined') {
+    try {
+      const packed = await deflate(plain);
+      if (packed.length < plain.length) {
+        out = packed;
+        mode = 'z';
+      }
+    } catch (_) { /* keep the uncompressed form */ }
+  }
+  const token = mode + bytesToBase64Url(out);
+  if (token.length > MATCH_TOKEN_MAX) {
+    throw new Error('this match is too big to share as a link');
+  }
+  return token;
+}
+
+const badLink = () => new Error('that match link is not valid');
+
+function decodeRosterEntry(entry) {
+  if (!entry || typeof entry !== 'object') throw badLink();
+  const seat = Number(entry.s);
+  const name = String(entry.n || '');
+  const lang = String(entry.l || '');
+  const source = String(entry.src || '');
+  const wasm = String(entry.w || '');
+  const color = String(entry.c || '#8b98a9');
+  if (!Number.isInteger(seat) || seat < 1 || seat > MAX_COMBATANTS) throw badLink();
+  if (!name || name.length > 40) throw badLink();
+  if (lang !== 'python' && lang !== 'cpp') throw badLink();
+  if (!color || color.length > 32) throw badLink();
+  if (source.length > MAX_SOURCE) throw badLink();
+  if (wasm.length > MAX_WASM) throw badLink();
+  return { kind: 'shared', playerId: null, name, lang, source, wasm, seat, color };
+}
+
+/** Inverse of encodeMatchToken. Throws on anything malformed. */
+export async function decodeMatchToken(token) {
+  const text = String(token || '').trim();
+  if (text.length < 4 || text.length > MATCH_TOKEN_MAX + 1) throw badLink();
+  const mode = text[0];
+  if (mode !== 'u' && mode !== 'z') throw badLink();
+  let bytes;
+  try {
+    bytes = base64UrlToBytes(text.slice(1));
+  } catch (_) {
+    throw badLink();
+  }
+  if (mode === 'z') {
+    if (typeof DecompressionStream === 'undefined') {
+      throw new Error('this browser cannot open compressed match links');
+    }
+    try {
+      bytes = await inflate(bytes);
+    } catch (_) {
+      throw badLink();
+    }
+  }
+  let payload;
+  try {
+    payload = JSON.parse(new TextDecoder().decode(bytes));
+  } catch (_) {
+    throw badLink();
+  }
+  if (!payload || payload.v !== 1) throw badLink();
+  const seed = Number(payload.seed);
+  if (!Number.isInteger(seed) || seed < 1 || seed > 0xffffffff) throw badLink();
+  const mapId = String(payload.map || '');
+  if (!/^[a-z0-9-]{1,32}$/.test(mapId)) throw badLink();
+  const tickBudgetMs = Number(payload.t);
+  if (!Number.isFinite(tickBudgetMs) || tickBudgetMs <= 0 || tickBudgetMs > 1000) throw badLink();
+  const list = payload.r;
+  if (!Array.isArray(list) || list.length < 1 || list.length > MAX_COMBATANTS) throw badLink();
+  const roster = list.map(decodeRosterEntry);
+  const seats = new Set(roster.map((entry) => entry.seat));
+  if (seats.size !== roster.length) throw badLink();
+  return {
+    seed,
+    mapId,
+    tickBudgetMs,
+    roster,
+    bots: roster.map((entry) => ({
+      id: entry.seat,
+      name: entry.name,
+      color: entry.color,
+      lang: entry.lang,
+      source: entry.source,
+      wasm: entry.wasm,
+    })),
+  };
+}
