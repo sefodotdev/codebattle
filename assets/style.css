@@ -452,3 +452,56 @@ button.icon:hover { color: var(--bad); background: none; }
   .editor-head .bot-name { min-width: 90px; }
   .editor-head select { max-width: 130px; }
 }
+
+/* ------------------------------------------------------------- toasts (#4) */
+#toasts {
+  position: fixed;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: center;
+  z-index: 60;
+  pointer-events: none;
+}
+.toast {
+  padding: 9px 18px;
+  border-radius: 999px;
+  background: rgba(13, 17, 23, 0.92);
+  border: 1px solid var(--line);
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 600;
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.5);
+  animation: toast-in 180ms ease-out;
+  transition: opacity 350ms ease, transform 350ms ease;
+}
+.toast.warn { border-color: rgba(251, 191, 36, 0.55); color: var(--amber); }
+.toast.ok { border-color: var(--accent-dim); color: var(--accent); }
+.toast.out { opacity: 0; transform: translateY(-6px); }
+@keyframes toast-in {
+  from { opacity: 0; transform: translateY(-8px) scale(0.96); }
+}
+
+/* ---------------------------------------------------------- countdown (#4) */
+.overlay .countdown { display: flex; flex-direction: column; align-items: center; gap: 10px; }
+.count-num {
+  font-size: 96px;
+  font-weight: 800;
+  line-height: 1;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+  animation: count-pop 0.9s ease-out;
+}
+.count-sub {
+  color: var(--muted);
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+}
+@keyframes count-pop {
+  0% { transform: scale(1.25); opacity: 0.4; }
+  100% { transform: scale(1); opacity: 1; }
+}
