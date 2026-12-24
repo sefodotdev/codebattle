@@ -18,7 +18,7 @@ import {
   encodeMatchToken,
   decodeMatchToken,
 } from '../shared/lobby.js';
-import { TEMPLATES, templateFor, isTemplate } from '../shared/templates.js';
+import { TEMPLATES, templateFor, isTemplate, TUTORIAL_STEPS, TUTORIAL_SEED } from '../shared/templates.js';
 import { CodeEditor } from './editor.js';
 
 const REPO_URL = 'https://github.com/sefodotdev/codebattle';
@@ -86,6 +86,8 @@ const playback = {
   warnZone: false,
   warnSudden: false,
   prevFrame: null,
+  test: null,
+  tutorial: null,
 };
 
 // --------------------------------------------------------------- audio
@@ -290,6 +292,7 @@ function showScreen(name) {
     $(`screen-${id}`).classList.toggle('active', id === name);
   }
   if (name === 'match') $('match-code').textContent = app.snapshot ? app.snapshot.code : '-----';
+  if (name === 'home') maybeResumeTutorial();
 }
 
 function homeError(message) {
@@ -689,6 +692,7 @@ function leaveToHome(message) {
   clearRejoin();
   app.matchKey = null;
   stopPlayback();
+  stopConfetti();
   if (location.hash && location.hash !== '#/') location.hash = '#/';
   showScreen('home');
   if (message) homeError(message);
@@ -829,6 +833,9 @@ function startPlayback(frames, result, match, startIndex = 0) {
   playback.warnZone = false;
   playback.warnSudden = false;
   playback.prevFrame = null;
+  playback.test = null;
+  playback.tutorial = null;
+  stopConfetti();
   clearToasts();
   $('overlay').classList.add('hidden');
   $('feed').innerHTML = '';
@@ -922,10 +929,72 @@ function framesHash(frames) {
   return (h >>> 0).toString(16);
 }
 
+// ------------------------------------------------- result celebration
+// Confetti for the result overlay: DOM pieces with real gravity, spawned only
+// for a winner (a draw gets none). Independent of the arena particle system —
+// the overlay sits above the canvas.
+const CONFETTI_COLORS = ['#5eead4', '#f472b6', '#fbbf24', '#93c5fd', '#a78bfa', '#f87171'];
+let confettiRaf = 0;
+
+function stopConfetti() {
+  if (confettiRaf) cancelAnimationFrame(confettiRaf);
+  confettiRaf = 0;
+  document.querySelectorAll('#overlay .confetti').forEach((el) => el.remove());
+}
+
+function celebrate() {
+  stopConfetti();
+  const overlay = $('overlay');
+  const layer = document.createElement('div');
+  layer.className = 'confetti';
+  overlay.appendChild(layer);
+  const pieces = [];
+  for (let i = 0; i < 50; i += 1) {
+    const el = document.createElement('i');
+    el.style.left = `${4 + Math.random() * 92}%`;
+    el.style.background = CONFETTI_COLORS[i % CONFETTI_COLORS.length];
+    layer.appendChild(el);
+    pieces.push({
+      el,
+      y: -12 - Math.random() * 60,
+      vy: 30 + Math.random() * 80,
+      sway: Math.random() * Math.PI * 2,
+      rot: Math.random() * 360,
+      vr: (Math.random() - 0.5) * 320,
+    });
+  }
+  const GRAVITY = 240;
+  const deadline = performance.now() + 7000;
+  let last = performance.now();
+  const step = (now) => {
+    const dt = Math.min(0.05, (now - last) / 1000);
+    last = now;
+    const floor = overlay.clientHeight || 600;
+    let alive = false;
+    for (const p of pieces) {
+      p.vy += GRAVITY * dt;
+      p.y += p.vy * dt;
+      p.sway += dt * 2.4;
+      p.rot += p.vr * dt;
+      p.el.style.transform = `translate(${Math.sin(p.sway) * 22}px, ${p.y}px) rotate(${p.rot}deg)`;
+      if (p.y < floor + 30) alive = true;
+    }
+    if (alive && now < deadline && layer.isConnected) {
+      confettiRaf = requestAnimationFrame(step);
+    } else {
+      layer.remove();
+      confettiRaf = 0;
+    }
+  };
+  confettiRaf = requestAnimationFrame(step);
+}
+
 function showResult(result, winner) {
   const overlay = $('overlay');
+  stopConfetti();
   const winnerName = winner ? winner.name : 'Nobody';
-  const title = result.winnerId === null ? 'Draw' : `${winnerName} wins`;
+  const isDraw = result.winnerId === null;
+  const title = isDraw ? 'Draw' : `${winnerName} wins`;
   const rows = result.standings.map((row) => {
     const color = (app.meta.get(row.id) || {}).color || '#8b98a9';
     const status = row.status === 'alive' ? 'alive' : row.status;
@@ -950,10 +1019,29 @@ function showResult(result, winner) {
 
   const hash = playback.frames ? framesHash(playback.frames) : '';
 
+  // Extra actions depend on how this match was started: a Test run can hand
+  // the bot back to the editor, a tutorial step offers the next one.
+  let extra = `<div class="row result-actions">
+      <button id="share-match" class="primary">Share this match</button>
+    </div>`;
+  if (playback.test) {
+    extra += `<div class="row result-actions">
+      <button id="copy-test-bot">Copy this bot to editor</button>
+    </div>`;
+  }
+  if (playback.tutorial) {
+    const last = playback.tutorial.step >= TUTORIAL_STEPS.length - 1;
+    extra += `<div class="row result-actions">
+      <button id="tut-next" class="primary">${last ? 'Enter the arena' : 'Next step'}</button>
+      <button id="tut-skip">Skip tutorial</button>
+    </div>`;
+  }
+
   overlay.innerHTML = `
-    <h2>${escapeHtml(title)}</h2>
+    <h2${isDraw ? '' : ' class="win"'}>${escapeHtml(title)}</h2>
     <p class="sub">${escapeHtml(result.reason)} · seed ${result.seed} · ${result.time.toFixed(1)}s ·
       ${result.ticks} ticks${hash ? ` · match ${hash}` : ''}</p>
+    ${extra}
     <table>
       <thead><tr><th>bot</th><th>hp</th><th>damage</th><th>kills</th><th>status</th></tr></thead>
       <tbody>${rows}</tbody>
@@ -961,12 +1049,12 @@ function showResult(result, winner) {
     ${failures}
     ${logs}
     <div class="row">
-      <button id="share-match">Share this match</button>
       <button id="back-to-lobby" class="primary">${app.session ? 'Back to lobby' : 'Back home'}</button>
       <button id="watch-again">Watch again</button>
     </div>
   `;
   overlay.classList.remove('hidden');
+  if (!isDraw) celebrate();
 
   overlay.querySelector('#share-match').addEventListener('click', async (event) => {
     const button = event.currentTarget;
@@ -979,7 +1067,15 @@ function showResult(result, winner) {
     }
   });
   overlay.querySelector('#watch-again').addEventListener('click', () => {
-    if (playback.frames && playback.match) startPlayback(playback.frames, playback.result, playback.match, 0);
+    if (playback.frames && playback.match) {
+      // startPlayback clears the test/tutorial markers; keep them so the
+      // result screen offers the same extra actions after a re-watch.
+      const test = playback.test;
+      const tut = playback.tutorial;
+      startPlayback(playback.frames, playback.result, playback.match, 0);
+      playback.test = test;
+      playback.tutorial = tut;
+    }
   });
   overlay.querySelector('#back-to-lobby').addEventListener('click', async () => {
     const session = app.session;
@@ -999,6 +1095,41 @@ function showResult(result, winner) {
     showScreen('lobby');
     renderLobby();
   });
+
+  const copyBot = overlay.querySelector('#copy-test-bot');
+  if (copyBot && playback.test) {
+    copyBot.addEventListener('click', () => {
+      const source = playback.test.source;
+      setCode(source);
+      app.dirty = true;
+      if (app.session) {
+        app.session.act('save', { source }).then(() => {
+          app.dirty = false;
+          setEditorStatus('the tested bot is back in the editor', 'ok');
+          renderLobby();
+        }).catch((error) => setEditorStatus(error.message, 'bad'));
+      } else {
+        setEditorStatus('the tested bot is back in the editor', 'ok');
+      }
+    });
+  }
+
+  const tutNext = overlay.querySelector('#tut-next');
+  if (tutNext && playback.tutorial) {
+    tutNext.addEventListener('click', () => {
+      const step = playback.tutorial.step;
+      if (step >= TUTORIAL_STEPS.length - 1) {
+        finishTutorial();
+        return;
+      }
+      tutorialStep = step + 1;
+      saveTutorial(tutorialStep);
+      showTutorialCard();
+      watchTutorialStep().catch((error) => setMatchStatus(error.message, 'error'));
+    });
+  }
+  const tutSkip = overlay.querySelector('#tut-skip');
+  if (tutSkip) tutSkip.addEventListener('click', skipTutorial);
 }
 
 // --------------------------------------------------------------- the test
@@ -1014,36 +1145,203 @@ function onCodeChange(text) {
   app.session.save(patch);
 }
 
+// Simulate a local (non-lobby) fight and play it back with the full game-feel
+// pipeline: countdown, particles, audio, toasts, result overlay. Used by Test
+// mode and the tutorial; shared replays go through openSharedMatch instead.
+// `roster` entries need {seat,name,color,lang,source,wasm} so the share-link
+// codec and standings colors work the same as a lobby match.
+async function watchLocalMatch({ bots, roster, seed, mapId, tickBudgetMs = 25, idleLines = [], progressPrefix = 'simulating' }) {
+  const key = `local:${seed}:${Math.random().toString(36).slice(2, 8)}`;
+  app.matchKey = key;
+  app.meta = new Map(roster.map((entry) => [entry.seat, { name: entry.name, color: entry.color }]));
+  app.arena.mapId = mapId;
+  app.arena.idle(mapId, idleLines.length ? idleLines : ['the bots are warming up…']);
+  showScreen('match');
+  $('match-code').textContent = app.snapshot ? app.snapshot.code : 'test';
+  $('overlay').classList.add('hidden');
+  $('feed').innerHTML = '';
+  const match = { seed, mapId, tickBudgetMs, startedAt: Date.now(), roster };
+  setMatchStatus(`${progressPrefix}…`);
+  const message = await app.runner.runMatch({
+    bots, seed, mapId, tickBudgetMs, headless: false,
+  }, {
+    onStatus: (text, cls) => setMatchStatus(text, cls),
+    onProgress: (tick, total) => setMatchStatus(`${progressPrefix}… ${Math.round((tick / total) * 100)}%`),
+  });
+  if (!message.frames || !message.frames.length) {
+    setMatchStatus('the match produced no frames', 'error');
+    return null;
+  }
+  await countdown();
+  if (app.matchKey !== key || app.screen !== 'match') return null;
+  startPlayback(message.frames, message.result, match, 0);
+  return message;
+}
+
 async function testBot() {
   const me = app.session && app.session.me();
   if (!me || !me.source.trim()) return setEditorStatus('write some code first', 'bad');
   if (me.lang === 'cpp' && !me.wasm) return setEditorStatus('compile your C++ first', 'bad');
-  setEditorStatus('running a practice match…', 'working');
+  const opponent = SAMPLES.find((s) => s.id === $('test-opp').value) || SAMPLES[0];
+  const mapId = $('test-map').value || 'yard';
+  setEditorStatus(`setting up a fight against ${opponent.name}…`, 'working');
   try {
-    const sample = await sampleBot(SAMPLES[0]);
-    const bots = [
-      { id: 1, name: me.name || 'You', color: '#5eead4', lang: me.lang, source: me.source, wasm: me.wasm },
-      { id: 2, name: sample.name, color: '#f472b6', lang: sample.lang, source: sample.source, wasm: sample.wasm },
-    ];
-    const { result } = await app.runner.runMatch({
-      bots,
-      seed: 7,
-      mapId: app.snapshot ? app.snapshot.mapId : 'yard',
-      tickBudgetMs: 25,
-      headless: true,
-    }, { onStatus: (text) => setEditorStatus(text, 'working') });
-
-    const mine = result.standings.find((row) => row.id === 1);
-    const failure = (result.failures || []).find((f) => f.id === 1);
+    const foe = await sampleBot(opponent);
+    const you = {
+      seat: 1, name: me.name || 'You', color: '#5eead4',
+      lang: me.lang, source: me.source, wasm: me.wasm,
+    };
+    const them = {
+      seat: 2, name: foe.name, color: '#f472b6',
+      lang: foe.lang, source: foe.source, wasm: foe.wasm,
+    };
+    const message = await watchLocalMatch({
+      bots: [you, them],
+      roster: [you, them],
+      seed: Math.floor(Math.random() * 0x7fffffff) || 1,
+      mapId,
+      idleLines: [`you vs ${foe.name}`, 'watch it fight — full game feel'],
+      progressPrefix: 'simulating the practice match',
+    });
+    if (!message) return;
+    playback.test = { source: me.source, name: me.name || 'You' };
+    const failure = (message.result.failures || []).find((f) => f.id === 1);
     if (failure) {
       setEditorStatus(`your bot did not load: ${failure.message}`, 'bad');
       return;
     }
-    const verdict = result.winnerId === 1 ? 'you won' : result.winnerId === null ? 'a draw' : 'you lost';
+    const mine = message.result.standings.find((row) => row.id === 1);
     const strike = mine && mine.note ? ` · ${mine.note}` : '';
-    setEditorStatus(`practice match: ${verdict} in ${result.time.toFixed(1)}s${strike}`, verdict === 'you lost' ? '' : 'ok');
+    setEditorStatus(`practice match done${strike}`, 'ok');
   } catch (error) {
     setEditorStatus(error.message, 'bad');
+    if (app.screen === 'match') {
+      showScreen('lobby');
+      renderLobby();
+    }
+  }
+}
+
+// ------------------------------------------------------------- tutorial
+// Three guided steps (shared/templates.js TUTORIAL_STEPS): each patches the
+// bot and runs a watchable seed-42 fight vs Rookie. Progress lives in
+// sessionStorage so a refresh resumes where the player left off.
+const TUTORIAL_KEY = 'codebattle.tutorial.v1';
+let tutorialStep = -1;
+let tutorialRunning = false;
+
+function loadTutorial() {
+  try {
+    const parsed = JSON.parse(sessionStorage.getItem(TUTORIAL_KEY) || 'null');
+    return parsed && Number.isInteger(parsed.step) ? parsed : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function saveTutorial(step) {
+  try {
+    sessionStorage.setItem(TUTORIAL_KEY, JSON.stringify({ step }));
+  } catch (_) { /* private mode: tutorial just restarts next time */ }
+}
+
+function clearTutorial() {
+  try {
+    sessionStorage.removeItem(TUTORIAL_KEY);
+  } catch (_) { /* ignore */ }
+}
+
+function showTutorialCard() {
+  const card = $('tutorial-card');
+  if (tutorialStep < 0 || tutorialStep >= TUTORIAL_STEPS.length) {
+    card.classList.add('hidden');
+    return;
+  }
+  const step = TUTORIAL_STEPS[tutorialStep];
+  $('tutorial-title').textContent = step.title;
+  $('tutorial-blurb').textContent = step.blurb;
+  $('tutorial-watch').textContent = tutorialStep === 0 ? 'Watch it fight' : 'Watch the next step fight';
+  card.classList.remove('hidden');
+}
+
+function maybeResumeTutorial() {
+  if (app.session || tutorialStep >= 0) return;
+  const saved = loadTutorial();
+  if (saved && saved.step >= 0 && saved.step < TUTORIAL_STEPS.length) {
+    tutorialStep = saved.step;
+    showTutorialCard();
+  }
+}
+
+function startTutorial() {
+  const saved = loadTutorial();
+  tutorialStep = saved && saved.step < TUTORIAL_STEPS.length ? saved.step : 0;
+  saveTutorial(tutorialStep);
+  if (app.session) detach();
+  app.matchKey = null;
+  showScreen('home');
+  showTutorialCard();
+  homeError('');
+}
+
+async function watchTutorialStep() {
+  if (tutorialRunning || playback.raf) return;
+  if (tutorialStep < 0 || tutorialStep >= TUTORIAL_STEPS.length) return;
+  tutorialRunning = true;
+  try {
+    const step = TUTORIAL_STEPS[tutorialStep];
+    const rookie = await sampleBot(SAMPLES[0]);
+    const you = {
+      seat: 1, name: 'You', color: '#5eead4', lang: 'python', source: step.source, wasm: '',
+    };
+    const them = {
+      seat: 2, name: rookie.name, color: '#f472b6',
+      lang: rookie.lang, source: rookie.source, wasm: rookie.wasm,
+    };
+    const message = await watchLocalMatch({
+      bots: [you, them],
+      roster: [you, them],
+      seed: TUTORIAL_SEED,
+      mapId: 'yard',
+      idleLines: [step.title.toLowerCase(), 'seed 42 · the same fight every time'],
+      progressPrefix: 'tutorial match',
+    });
+    if (message) playback.tutorial = { step: tutorialStep };
+  } finally {
+    tutorialRunning = false;
+  }
+}
+
+function skipTutorial() {
+  tutorialStep = -1;
+  playback.tutorial = null;
+  clearTutorial();
+  showTutorialCard();
+  if (app.screen === 'match') leaveToHome('');
+}
+
+async function finishTutorial() {
+  tutorialStep = -1;
+  playback.tutorial = null;
+  clearTutorial();
+  showTutorialCard();
+  const source = TUTORIAL_STEPS[TUTORIAL_STEPS.length - 1].source;
+  const name = homeName() || 'You';
+  rememberName(name);
+  homeError('');
+  try {
+    const session = await LocalLobby.create({ name, lang: 'python', source });
+    for (const id of ['gunner', 'phantom', 'sniper']) {
+      const bot = SAMPLES.find((s) => s.id === id);
+      const loaded = await sampleBot(bot);
+      await session.act('addbot', loaded);
+    }
+    attach(session);
+    setCode(source);
+    setEditorStatus('tutorial done — this is your bot. Edit it, then start the match.', 'ok');
+  } catch (error) {
+    homeError(friendly(error));
+    showScreen('home');
   }
 }
 
@@ -1075,6 +1373,11 @@ function fillSelects() {
   $('sample').innerHTML = '<option value="">load a sample…</option>'
     + '<option value="template">start over (blank template)</option>'
     + SAMPLES.map((s) => `<option value="${s.id}">${s.name} (${s.lang})</option>`).join('');
+  $('test-opp').innerHTML = SAMPLES
+    .filter((s) => s.lang === 'python')
+    .map((s) => `<option value="${s.id}">${s.name}</option>`)
+    .join('');
+  $('test-map').innerHTML = MAPS.map((m) => `<option value="${m.id}">${m.name}</option>`).join('');
 }
 
 function wire() {
@@ -1084,6 +1387,11 @@ function wire() {
     joinGame();
   });
   $('practice').addEventListener('click', startPractice);
+  $('tutorial').addEventListener('click', startTutorial);
+  $('tutorial-watch').addEventListener('click', () => {
+    watchTutorialStep().catch((error) => homeError(error.message));
+  });
+  $('tutorial-skip').addEventListener('click', skipTutorial);
   $('join-code').addEventListener('input', () => {
     $('join-code').value = $('join-code').value.toUpperCase().replace(/[^A-Z0-9]/g, '');
   });

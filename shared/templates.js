@@ -155,3 +155,92 @@ export function cursorInBody(source, lang) {
 
 /** The reference block alone, for docs and tests. */
 export const HEADERS = { python: PYTHON_REFERENCE, cpp: CPP_REFERENCE };
+
+/**
+ * The guided tutorial (#/home "First time?"). Three complete Python bots,
+ * one per step: each one is a real, runnable file — the player watches it
+ * fight, then the last one is what they keep in the practice lobby.
+ * Step sources are cumulative: shoot adds firing to drive, dodge adds
+ * self-preservation on top.
+ */
+export const TUTORIAL_SEED = 42;
+export const TUTORIAL_STEPS = [
+  {
+    id: 'drive',
+    title: 'Step 1 of 3 — drive',
+    blurb: 'This bot only moves: it finds the nearest enemy and drives straight at it. Watch it close the distance — it never shoots.',
+    source: `"""Tutorial step 1: drive. Find the enemy, drive at it. No shooting yet."""
+
+
+def tick(world):
+    enemy = world.nearest_enemy()
+    if enemy is None:
+        world.stop()
+        return
+
+    world.turn_toward(enemy)
+    world.move_toward(enemy)
+`,
+  },
+  {
+    id: 'shoot',
+    title: 'Step 2 of 3 — shoot',
+    blurb: 'Same drive, plus a gun: it turns its turret on the enemy and fires when it is close. Watch the shots land.',
+    source: `"""Tutorial step 2: drive and shoot. Turn, close in, fire inside 320 units."""
+
+
+def tick(world):
+    enemy = world.nearest_enemy()
+    if enemy is None:
+        world.stop()
+        return
+
+    world.turn_toward(enemy)
+    world.move_toward(enemy)
+
+    if enemy.distance_to(world.me) < 320:
+        world.fire()
+`,
+  },
+  {
+    id: 'dodge',
+    title: 'Step 3 of 3 — dodge',
+    blurb: 'The finished bot: it keeps range instead of charging, strafes to slip past bullets, and raises the shield when something is about to hit. This is the bot you keep.',
+    source: `"""Tutorial step 3: the finished bot. Hold range, strafe, shield when hurt is coming."""
+
+
+strafe_direction = 1
+
+
+def tick(world):
+    global strafe_direction
+
+    enemy = world.nearest_enemy()
+    if enemy is None:
+        world.stop()
+        return
+
+    me = world.me
+    distance = enemy.distance_to(me)
+
+    world.turn_toward(enemy)
+
+    # Something is about to land on us: brace for it.
+    if world.threat_level() > 0.5:
+        world.shield()
+
+    # Too close: back off while circling. In range: strafe and shoot.
+    if distance < 170:
+        world.move_away_from(enemy)
+    elif distance > 300:
+        world.move_toward(enemy)
+    else:
+        world.strafe(strafe_direction)
+        if world.tick % 180 == 0:
+            strafe_direction *= -1
+
+    if 140 < distance < 420 and world.clear_shot(enemy):
+        world.fire()
+`,
+  },
+];
