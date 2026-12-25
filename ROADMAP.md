@@ -15,6 +15,13 @@ nothing below is required for the game to work today.
 
 The things that make it worth sharing with strangers, or that get expensive if left alone.
 
+**Accounts and login** — `medium`
+Anyone can open the game and write a bot today, and nothing records whose bot it is. That is fine
+in a lobby with friends, and it blocks everything else worth building: a history needs an owner, a
+rating has to belong to a bot that belongs to someone, and a reveal has to show code to named people.
+Email or GitHub sign-in, a session cookie, and a bot record tied to a user. Do this first, because it
+blocks the public ladder, the submission history and the code reveal.
+
 **Public ladder with ELO** — `project`
 Bots keep fighting when nobody is online: a scheduled runner plays everyone's saved bot against
 everyone else's on a rotating seed and updates a rating. Turns the game from something you do with
@@ -83,6 +90,33 @@ evening; the rotation is the part that keeps matches varied.
 **Team modes, 2v2** — `project`
 Two bots a side, shared vision or not. The engine already handles eight tanks and the roster is
 generic; the work is in the lobby, the result screen and the scoring.
+
+**Submission history per player** — `medium`
+Every bot a player submits is kept: the source, when it went in, the language, what it did in its
+matches and the rating it holds. The profile becomes the list, Codeforces style, so a player can see
+their own progress and anyone can see what a rating was earned with. The rating follows the bot and
+not the person, so copying the top bot gets you its rating and no higher, which makes copying
+neutral instead of a shortcut to winning. Needs accounts first, and the code reveal and the
+saved-bot diff both read from it.
+
+**Code reveal on a delay** — `medium`
+After a round, a match or a season, show the submitted bots to the other players. The delay is the
+whole design. Reveal straight after every round and the winner's idea lasts one round before
+everyone copies it, and the meta collapses to one bot. Reveal later and you keep the learning loop:
+people study the winning bot and the meta keeps moving instead of freezing. Codeforces does this,
+solutions unlock after the contest, and Robocode and Halite publish bots after a tournament. The
+delay should be a setting rather than a constant, so a round, a match and a season can each have
+their own. Needs the submission history, since there is nothing to reveal until the code is stored.
+
+**Paste guard** — `small`
+Almost all generated code arrives by paste, so the paste is the event worth watching: either block
+pastes over about 50 characters in the editor, or let them through and put a small "pasted" tag on
+the player card. The tag is probably the better default, because blocking is hostile to honest
+players who keep their own snippets around, and a tag keeps the choice visible without stopping
+anyone. Independent of the reveal, but the two are meant to be read together: AI-written code cannot
+be detected reliably at this size, so a paste guard plus a reveal on a delay is the answer to "can
+we make this AI proof", not a detector. Cheap, and worth pulling forward the day strangers join a
+public lobby.
 
 **Saved bots with version history and a diff** — `medium`
 Keep every version of a bot and show what changed between two of them, next to what changed in the
