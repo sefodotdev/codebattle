@@ -108,7 +108,15 @@ solutions unlock after the contest, and Robocode and Halite publish bots after a
 delay should be a setting rather than a constant, so a round, a match and a season can each have
 their own. Needs the submission history, since there is nothing to reveal until the code is stored.
 
+**Saved bots with version history and a diff** — `medium`
+Keep every version of a bot and show what changed between two of them, next to what changed in the
+win rate. This is what makes iterating feel like progress instead of guessing.
+
 **Paste guard** — `small`
+Blocked by accounts and saved bots: until a bot can be saved and reloaded, pasting is the normal
+way to keep one between lobbies. Once saved bots exist, the paste problem mostly disappears on its
+own: returning players load their bot rather than pasting it, so the guard only needs to catch a
+freshly pasted, newly generated bot.
 Almost all generated code arrives by paste, so the paste is the event worth watching: either block
 pastes over about 50 characters in the editor, or let them through and put a small "pasted" tag on
 the player card. The tag is probably the better default, because blocking is hostile to honest
@@ -117,10 +125,6 @@ anyone. Independent of the reveal, but the two are meant to be read together: AI
 be detected reliably at this size, so a paste guard plus a reveal on a delay is the answer to "can
 we make this AI proof", not a detector. Cheap, and worth pulling forward the day strangers join a
 public lobby.
-
-**Saved bots with version history and a diff** — `medium`
-Keep every version of a bot and show what changed between two of them, next to what changed in the
-win rate. This is what makes iterating feel like progress instead of guessing.
 
 **Abuse reporting** — `small`
 A report button on a lobby or a replay, and somewhere for reports to land. Needed the day a public
