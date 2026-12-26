@@ -14,7 +14,7 @@ survive between ticks and are cleared by setup() at the start of a match.
 import math
 
 PREFERRED_RANGE = 250.0
-FIRE_ENERGY = 24.0          # stop shooting below this much energy
+FIRE_ENERGY = 34.0          # stop shooting below this much energy
 SHIELD_ENERGY = 55.0        # only shield when there is energy to spare
 ZONE_COMFORT = 80.0         # start heading back to the middle inside this
 
@@ -114,7 +114,7 @@ def _move(world, enemy):
             best = (name, (move_x, move_y))
 
     name, (move_x, move_y) = best
-    world.move(move_x, move_y)
+    world.move(move_x * 0.85, move_y * 0.85)
     if name == "left":
         return 1
     if name == "right":
@@ -156,7 +156,7 @@ def _score_move(world, move_x, move_y):
 
     # bullets: the further from their path, the better
     for bullet in world.incoming_bullets(within=1.0):
-        score += min(bullet.miss_distance(_Point(nx, ny)), 120.0) * 0.8
+        score += min(bullet.miss_distance(_Point(nx, ny)), 120.0) * 0.55
 
     return score
 
@@ -169,7 +169,7 @@ def _should_fire(world, enemy):
     if not world.clear_shot(enemy):
         return False
     distance = enemy.distance_to(me)
-    if distance > 460:
+    if distance > 430:
         return False
     # only pull the trigger when the barrel is actually on target
     return abs(me.aim_error(enemy)) < 0.1
